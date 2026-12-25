@@ -28,7 +28,7 @@ Aplikasi Android native (Kotlin + Jetpack Compose) untuk menjelajah, memutar, da
 - Download manager saat ini memakai unduhan langsung satu file; belum ada daftar antrean/progress dalam UI, resume khusus, konversi format, katalog API pihak ketiga, atau sinkronisasi library otomatis.
 - Playback background penuh memerlukan implementasi MediaSessionService dan notifikasi media; belum termasuk dalam starter ini.
 - Untuk YouTube, gunakan pemutar embed resmi dan patuhi ketentuan YouTube. Tidak ada fitur menghapus iklan.
-- Pemutar embed dimuat lewat halaman HTML lokal dengan base URL `https://com.streamhub.app/` agar WebView mengirim HTTP Referer sesuai ketentuan YouTube (mencegah error 153).
+- Pemutar embed diminta dengan header HTTP `Referer: https://com.streamhub.app/` (domain sesuai applicationId) agar WebView mengirim identitas klien sesuai ketentuan YouTube dan tidak terkena error 153. Tersedia juga tombol "Buka di YouTube" sebagai fallback.
 - Feed dan pencarian YouTube bergantung pada struktur halaman publik YouTube; jika YouTube mengubah strukturnya, feed dapat gagal dimuat sampai parser diperbarui.
 
 ## Rilis 0.0.1

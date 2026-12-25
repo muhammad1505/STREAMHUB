@@ -957,13 +957,7 @@ private fun PlayerDialog(request: PlaybackRequest, onClose: () -> Unit) {
                 settings.mediaPlaybackRequiresUserGesture = false
                 webViewClient = WebViewClient()
                 webChromeClient = WebChromeClient()
-                loadDataWithBaseURL(
-                    youTubeEmbedReferrer(),
-                    youTubeEmbedHtml(youtubeVideo.id),
-                    "text/html",
-                    "UTF-8",
-                    null,
-                )
+                loadUrl(youTubeEmbedUrl(youtubeVideo.id), youTubeEmbedHeaders())
             }
         } else {
             null
@@ -1067,6 +1061,26 @@ private fun PlayerDialog(request: PlaybackRequest, onClose: () -> Unit) {
                         color = ColorMuted,
                         fontSize = 12.sp,
                         lineHeight = 18.sp,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    FlatButton(
+                        text = "Buka di YouTube",
+                        primary = false,
+                        icon = Icons.Default.OpenInNew,
+                        onClick = {
+                            try {
+                                context.startActivity(
+                                    Intent(
+                                        Intent.ACTION_VIEW,
+                                        Uri.parse("https://www.youtube.com/watch?v=${request.video.id}"),
+                                    ),
+                                )
+                                onClose()
+                            } catch (_: Exception) {
+                                Toast.makeText(context, "Tidak dapat membuka YouTube", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             } else {

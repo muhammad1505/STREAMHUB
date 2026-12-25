@@ -12,13 +12,20 @@ class YouTubeEmbedTest {
     }
 
     @Test
-    fun embedHtmlUsesPrivacyEnhancedPlayerAndSendsReferrer() {
-        val html = youTubeEmbedHtml("abcDEF12345")
+    fun embedRequestIncludesYoutubeRequiredReferer() {
+        val headers = youTubeEmbedHeaders()
 
-        assertTrue(html.contains("https://www.youtube-nocookie.com/embed/abcDEF12345"))
-        assertTrue(html.contains("autoplay=1&amp;playsinline=1&amp;rel=0&amp;hl=id"))
-        assertTrue(html.contains("<meta name=\"referrer\" content=\"strict-origin-when-cross-origin\">"))
-        assertTrue(html.contains("referrerpolicy=\"strict-origin-when-cross-origin\""))
-        assertTrue(html.contains("allow=\"autoplay; encrypted-media; picture-in-picture; fullscreen\""))
+        assertEquals(youTubeEmbedReferrer(), headers["Referer"])
+        assertEquals(1, headers.size)
+    }
+
+    @Test
+    fun embedUrlUsesPrivacyEnhancedPlayer() {
+        val url = youTubeEmbedUrl("abcDEF12345")
+
+        assertEquals(
+            "https://www.youtube-nocookie.com/embed/abcDEF12345?autoplay=1&playsinline=1&rel=0&hl=id",
+            url,
+        )
     }
 }
