@@ -105,9 +105,9 @@ mengubah kode.
 - `resourceConfigurations` dibatasi ke `in`/`id`. Jangan menambah bahasa baru
   tanpa permintaan.
 - Metadata dependensi tidak ditulis ke APK (`dependenciesInfo`).
-- Baseline v0.0.1: ukuran APK signed dicatat setelah rilis CI pertama. Jika
-  ukuran melonjak, periksa `classes.dex`, `resources.arsc`, dan aset besar
-  sebelum menambah dependency baru.
+- Baseline v0.0.1: APK signed 3.162.165 byte (sekitar 3,1 MB). Jika ukuran
+  melonjak, periksa `classes.dex`, `resources.arsc`, dan aset besar sebelum
+  menambah dependency baru.
 - Jangan mengorbankan kompatibilitas data pengguna demi mengecilkan APK.
 
 ## 6. Kompatibilitas data
