@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.StreamHub" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/streamhub_background</item>
+        <item name="android:colorBackground">@color/streamhub_background</item>
+        <item name="android:statusBarColor">@color/streamhub_background</item>
+        <item name="android:navigationBarColor">@color/streamhub_background</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:colorAccent">@color/streamhub_accent</item>
+    </style>
+
+    <style name="Theme.StreamHub.Starting" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/streamhub_background</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+        <item name="postSplashScreenTheme">@style/Theme.StreamHub</item>
+    </style>
+</resources>

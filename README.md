@@ -7,6 +7,7 @@ Aplikasi Android native (Kotlin + Jetpack Compose) untuk menjelajah, memutar, da
 - Daftar video diambil dari halaman hasil pencarian publik YouTube (`m.youtube.com`) tanpa login atau API key, lalu diputar melalui halaman embed resmi `youtube-nocookie.com` di WebView. Iklan dan pembatasan YouTube tetap berlaku.
 - Kategori cepat: Rekomendasi, Musik, Gaming, Berita, Film, Teknologi, Olahraga, Komedi, dan Edukasi. Tab Explore menampilkan pintasan kategori.
 - UI flat dark AMOLED: warna solid, tanpa shadow atau gradient berat, thumbnail 320px dimuat bertahap dengan cache memori.
+- Aset aplikasi lengkap: ikon adaptive (termasuk ikon monokrom Android 13+), splash screen gelap, logo di Beranda/Settings, dan placeholder thumbnail flat.
 - Pemilih dokumen Android untuk membuka file audio/video lokal.
 - Playback file lokal dan URL media langsung menggunakan AndroidX Media3 ExoPlayer.
 - Download URL HTTPS langsung menggunakan Android DownloadManager. Hanya gunakan URL media yang kamu miliki atau yang secara eksplisit mengizinkan pengunduhan.
@@ -27,6 +28,7 @@ Aplikasi Android native (Kotlin + Jetpack Compose) untuk menjelajah, memutar, da
 - Download manager saat ini memakai unduhan langsung satu file; belum ada daftar antrean/progress dalam UI, resume khusus, konversi format, katalog API pihak ketiga, atau sinkronisasi library otomatis.
 - Playback background penuh memerlukan implementasi MediaSessionService dan notifikasi media; belum termasuk dalam starter ini.
 - Untuk YouTube, gunakan pemutar embed resmi dan patuhi ketentuan YouTube. Tidak ada fitur menghapus iklan.
+- Pemutar embed dimuat lewat halaman HTML lokal dengan base URL `https://com.streamhub.app/` agar WebView mengirim HTTP Referer sesuai ketentuan YouTube (mencegah error 153).
 - Feed dan pencarian YouTube bergantung pada struktur halaman publik YouTube; jika YouTube mengubah strukturnya, feed dapat gagal dimuat sampai parser diperbarui.
 
 ## Rilis 0.0.1

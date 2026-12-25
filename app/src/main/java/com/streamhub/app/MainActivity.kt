@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
+import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
@@ -13,6 +14,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -44,6 +46,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -55,6 +58,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
@@ -88,6 +92,7 @@ private sealed interface PlaybackRequest {
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        installSplashScreen()
         super.onCreate(savedInstanceState)
         setContent { StreamHubApp() }
     }
@@ -288,6 +293,12 @@ private fun HomeScreen(
     Column(Modifier.fillMaxSize().padding(padding)) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 10.dp, bottom = 10.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Image(
+                    painter = painterResource(R.drawable.ic_streamhub_logo),
+                    contentDescription = null,
+                    modifier = Modifier.size(28.dp),
+                )
+                Spacer(Modifier.width(8.dp))
                 Text(
                     text = "STREAMHUB",
                     color = ColorAccent,
@@ -755,6 +766,31 @@ private fun SettingsScreen(padding: PaddingValues) {
     ) {
         ScreenHeader("Settings", "Pengaturan aplikasi")
         FlatPanel {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Image(
+                    painter = painterResource(R.drawable.ic_streamhub_logo),
+                    contentDescription = "Logo STREAMHUB",
+                    modifier = Modifier.size(48.dp),
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "STREAMHUB",
+                        color = ColorTextPrimary,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "Pemutar video & pengunduh media ringan",
+                        color = ColorMuted,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                    )
+                }
+            }
+        }
+        FlatPanel {
             SettingRow(
                 icon = Icons.Default.DarkMode,
                 title = "Tema gelap flat",
@@ -920,8 +956,13 @@ private fun PlayerDialog(request: PlaybackRequest, onClose: () -> Unit) {
                 settings.domStorageEnabled = true
                 settings.mediaPlaybackRequiresUserGesture = false
                 webViewClient = WebViewClient()
-                loadUrl(
-                    "https://www.youtube-nocookie.com/embed/${youtubeVideo.id}?autoplay=1&playsinline=1&rel=0",
+                webChromeClient = WebChromeClient()
+                loadDataWithBaseURL(
+                    youTubeEmbedReferrer(),
+                    youTubeEmbedHtml(youtubeVideo.id),
+                    "text/html",
+                    "UTF-8",
+                    null,
                 )
             }
         } else {

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="streamhub_background">#FF0F0F0F</color>
+    <color name="streamhub_surface">#FF1A1A1A</color>
+    <color name="streamhub_surface_variant">#FF262626</color>
+    <color name="streamhub_accent">#FFFF3341</color>
+    <color name="streamhub_text_primary">#FFF1F1F1</color>
+    <color name="streamhub_text_muted">#FFAAAAAA</color>
+    <color name="streamhub_divider">#FF2A2A2A</color>
+</resources>
