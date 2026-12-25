@@ -1,12 +1,14 @@
 # STREAMHUB Android
 
-Starter project Android native (Kotlin + Jetpack Compose) untuk Android 10+.
+Aplikasi Android native (Kotlin + Jetpack Compose) untuk menjelajah, memutar, dan mengunduh media dengan antarmuka flat dark yang ringan untuk perangkat low-end hingga high-end.
 
 ## Implementasi saat ini
-- Dashboard Dark AMOLED dan navigasi Home / Explore / Downloads / Library / Settings.
+- Beranda ala YouTube: feed rekomendasi video dari kategori kurasi dan pencarian berdasarkan judul, dengan kartu thumbnail, judul, channel, jumlah tayangan, dan durasi.
+- Daftar video diambil dari halaman hasil pencarian publik YouTube (`m.youtube.com`) tanpa login atau API key, lalu diputar melalui halaman embed resmi `youtube-nocookie.com` di WebView. Iklan dan pembatasan YouTube tetap berlaku.
+- Kategori cepat: Rekomendasi, Musik, Gaming, Berita, Film, Teknologi, Olahraga, Komedi, dan Edukasi. Tab Explore menampilkan pintasan kategori.
+- UI flat dark AMOLED: warna solid, tanpa shadow atau gradient berat, thumbnail 320px dimuat bertahap dengan cache memori.
 - Pemilih dokumen Android untuk membuka file audio/video lokal.
-- Playback file lokal dan URL media yang kompatibel menggunakan AndroidX Media3 ExoPlayer.
-- YouTube melalui halaman embed resmi `youtube-nocookie.com` di WebView. Iklan dan pembatasan YouTube tetap berlaku.
+- Playback file lokal dan URL media langsung menggunakan AndroidX Media3 ExoPlayer.
 - Download URL HTTPS langsung menggunakan Android DownloadManager. Hanya gunakan URL media yang kamu miliki atau yang secara eksplisit mengizinkan pengunduhan.
 - Tidak melakukan ad-blocking YouTube, bypass DRM, ekstraksi stream tersembunyi, atau pengambilan konten tanpa izin.
 
@@ -25,6 +27,7 @@ Starter project Android native (Kotlin + Jetpack Compose) untuk Android 10+.
 - Download manager saat ini memakai unduhan langsung satu file; belum ada daftar antrean/progress dalam UI, resume khusus, konversi format, katalog API pihak ketiga, atau sinkronisasi library otomatis.
 - Playback background penuh memerlukan implementasi MediaSessionService dan notifikasi media; belum termasuk dalam starter ini.
 - Untuk YouTube, gunakan pemutar embed resmi dan patuhi ketentuan YouTube. Tidak ada fitur menghapus iklan.
+- Feed dan pencarian YouTube bergantung pada struktur halaman publik YouTube; jika YouTube mengubah strukturnya, feed dapat gagal dimuat sampai parser diperbarui.
 
 ## Rilis 0.0.1
 
