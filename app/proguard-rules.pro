@@ -33,6 +33,13 @@
     <fields>;
 }
 
+# youtubedl-android menjalankan Python/yt-dlp lewat proses dan JNI; API-nya
+# dipanggil langsung, tetapi kelas mapper memakai Jackson lewat reflection.
+-keep class com.yausername.youtubedl_android.** { *; }
+-keep class com.yausername.youtubedl_common.** { *; }
+-dontwarn com.fasterxml.jackson.**
+-dontwarn java.beans.**
+
 # NewPipeExtractor menyimpan sebagian objek sebagai Serializable.
 -keepclassmembers class * implements java.io.Serializable {
     static final long serialVersionUID;

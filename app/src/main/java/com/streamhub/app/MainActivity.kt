@@ -2,7 +2,9 @@ package com.streamhub.app
 
 import android.app.DownloadManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
@@ -66,6 +68,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -116,6 +121,30 @@ internal fun qualitySummaryLabel(height: Int?, qualities: List<Int>): String {
     if (height != null) return "${height}p"
     val best = qualities.firstOrNull()
     return if (best != null) "Otomatis (${best}p)" else "Otomatis"
+}
+
+private tailrec fun Context.findComponentActivity(): ComponentActivity? = when (this) {
+    is ComponentActivity -> this
+    is ContextWrapper -> baseContext.findComponentActivity()
+    else -> null
+}
+
+private fun applyPlayerFullscreen(activity: ComponentActivity?, fullscreen: Boolean) {
+    if (activity == null) return
+    activity.requestedOrientation = if (fullscreen) {
+        ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    } else {
+        ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    }
+    val window = activity.window
+    val controller = WindowCompat.getInsetsController(window, window.decorView)
+    if (fullscreen) {
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+    } else {
+        controller.show(WindowInsetsCompat.Type.systemBars())
+    }
 }
 
 private sealed interface PlaybackRequest {
@@ -391,7 +420,11 @@ fun StreamHubApp() {
             }
         }
         activePlayback?.let { request ->
-            PlayerDialog(request = request, onClose = { activePlayback = null })
+            PlayerDialog(
+                request = request,
+                onClose = { activePlayback = null },
+                onDownloadPlaylist = { url -> startYouTubePlaylistDownload(url) },
+            )
         }
     }
 }
@@ -1340,7 +1373,11 @@ private fun FlatButton(
 }
 
 @Composable
-private fun PlayerDialog(request: PlaybackRequest, onClose: () -> Unit) {
+private fun PlayerDialog(
+    request: PlaybackRequest,
+    onClose: () -> Unit,
+    onDownloadPlaylist: (String) -> Unit,
+) {
     Dialog(
         onDismissRequest = onClose,
         properties = DialogProperties(
@@ -1350,8 +1387,11 @@ private fun PlayerDialog(request: PlaybackRequest, onClose: () -> Unit) {
     ) {
         when (request) {
             is PlaybackRequest.YouTube -> YouTubePlayerScreen(video = request.video, onClose = onClose)
-            is PlaybackRequest.YouTubePlaylist ->
-                YouTubePlaylistScreen(playlist = request.playlist, onClose = onClose)
+            is PlaybackRequest.YouTubePlaylist -> YouTubePlaylistScreen(
+                playlist = request.playlist,
+                onClose = onClose,
+                onDownloadPlaylist = onDownloadPlaylist,
+            )
             else -> DirectMediaScreen(request = request, onClose = onClose)
         }
     }
@@ -1491,7 +1531,11 @@ private sealed interface YouTubeDownloadUi {
 
 @UnstableApi
 @Composable
-private fun YouTubePlayerScreen(video: YoutubeVideo, onClose: () -> Unit) {
+private fun YouTubePlayerScreen(
+    video: YoutubeVideo,
+    onClose: () -> Unit,
+    onVideoEnded: (() -> Unit)? = null,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var attempt by remember(video.id) { mutableIntStateOf(0) }
@@ -1501,26 +1545,43 @@ private fun YouTubePlayerScreen(video: YoutubeVideo, onClose: () -> Unit) {
     var selectedHeight by remember(video.id) { mutableStateOf<Int?>(null) }
     var qualities by remember(video.id) { mutableStateOf<List<Int>>(emptyList()) }
     var selectedSubtitle by remember(video.id) { mutableStateOf<YouTubeSubtitle?>(null) }
+    var subtitleCues by remember(video.id) { mutableStateOf<List<SubtitleCue>>(emptyList()) }
+    var playerPosition by remember(video.id) { mutableLongStateOf(0L) }
     var playbackSpeed by remember(video.id) { mutableStateOf(1f) }
     var loopVideo by remember(video.id) { mutableStateOf(false) }
     var sleepTimerMinutes by remember(video.id) { mutableStateOf<Int?>(null) }
     var controlsLocked by remember(video.id) { mutableStateOf(false) }
+    var fullscreen by remember(video.id) { mutableStateOf(false) }
     var menuPage by remember(video.id) { mutableStateOf<PlayerMenuPage?>(null) }
     var showDownloadSheet by remember(video.id) { mutableStateOf(false) }
     var comments by remember(video.id) { mutableStateOf(YouTubeCommentsState()) }
     var download by remember(video.id) { mutableStateOf<YouTubeDownloadUi>(YouTubeDownloadUi.Idle) }
 
+    val endCallbackState = rememberUpdatedState(onVideoEnded)
     val exoPlayer = remember(video.id) {
         ExoPlayer.Builder(context).build().apply {
             addListener(object : Player.Listener {
                 override fun onPlayerError(error: PlaybackException) {
                     status = YouTubePlaybackUi.Error(youtubePlaybackErrorMessage(error))
                 }
+
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (playbackState == Player.STATE_ENDED) {
+                        endCallbackState.value?.invoke()
+                    }
+                }
             })
         }
     }
     DisposableEffect(video.id) {
         onDispose { exoPlayer.release() }
+    }
+    DisposableEffect(video.id, fullscreen) {
+        val activity = context.findComponentActivity()
+        applyPlayerFullscreen(activity, fullscreen)
+        onDispose {
+            if (fullscreen) applyPlayerFullscreen(activity, false)
+        }
     }
 
     LaunchedEffect(playbackSpeed) {
@@ -1544,6 +1605,7 @@ private fun YouTubePlayerScreen(video: YoutubeVideo, onClose: () -> Unit) {
         status = YouTubePlaybackUi.Loading
         selectedHeight = null
         selectedSubtitle = null
+        subtitleCues = emptyList()
         qualities = emptyList()
         download = YouTubeDownloadUi.Idle
         showDownloadSheet = false
@@ -1586,12 +1648,12 @@ private fun YouTubePlayerScreen(video: YoutubeVideo, onClose: () -> Unit) {
         }
     }
 
-    val switchSource: (ResolvedYouTubePlayback, Int?, YouTubeSubtitle?, () -> Unit) -> Unit =
-        { currentResolved, height, subtitle, onError ->
+    val switchSource: (ResolvedYouTubePlayback, Int?, () -> Unit) -> Unit =
+        { currentResolved, height, onError ->
             scope.launch {
                 try {
                     val source = withContext(Dispatchers.IO) {
-                        YouTubePlaybackBuilder.buildMediaSource(currentResolved, height, subtitle)
+                        YouTubePlaybackBuilder.buildMediaSource(currentResolved, height)
                     }
                     val position = exoPlayer.currentPosition
                     val wasPlaying = exoPlayer.playWhenReady
@@ -1611,21 +1673,49 @@ private fun YouTubePlayerScreen(video: YoutubeVideo, onClose: () -> Unit) {
         val currentResolved = resolved
         if (height != selectedHeight && currentResolved != null && status is YouTubePlaybackUi.Ready) {
             val previous = selectedHeight
-            val subtitle = selectedSubtitle
             selectedHeight = height
-            switchSource(currentResolved, height, subtitle) { selectedHeight = previous }
+            switchSource(currentResolved, height) { selectedHeight = previous }
         }
     }
 
     val onSelectSubtitle: (YouTubeSubtitle?) -> Unit = { subtitle ->
-        val currentResolved = resolved
-        if (subtitle?.url != selectedSubtitle?.url &&
-            currentResolved != null && status is YouTubePlaybackUi.Ready
-        ) {
-            val previous = selectedSubtitle
-            val height = selectedHeight
-            selectedSubtitle = subtitle
-            switchSource(currentResolved, height, subtitle) { selectedSubtitle = previous }
+        if (subtitle == null) {
+            selectedSubtitle = null
+            subtitleCues = emptyList()
+        } else if (subtitle.url != selectedSubtitle?.url) {
+            scope.launch {
+                try {
+                    val cues = withContext(Dispatchers.IO) {
+                        fetchYouTubeSubtitle(subtitle.url)
+                    }
+                    if (cues.isEmpty()) {
+                        Toast.makeText(
+                            context,
+                            "Teks untuk video ini tidak dapat dimuat.",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    } else {
+                        subtitleCues = cues
+                        selectedSubtitle = subtitle
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    Toast.makeText(
+                        context,
+                        "Teks untuk video ini tidak dapat dimuat.",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(selectedSubtitle, subtitleCues) {
+        if (selectedSubtitle == null || subtitleCues.isEmpty()) return@LaunchedEffect
+        while (true) {
+            playerPosition = exoPlayer.currentPosition
+            delay(120)
         }
     }
 
@@ -1692,15 +1782,27 @@ private fun YouTubePlayerScreen(video: YoutubeVideo, onClose: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(ColorBackground)
-            .statusBarsPadding()
-            .navigationBarsPadding(),
+            .background(if (fullscreen) Color.Black else ColorBackground)
+            .then(
+                if (fullscreen) {
+                    Modifier
+                } else {
+                    Modifier.statusBarsPadding().navigationBarsPadding()
+                },
+            ),
     ) {
-        PlayerTopBar(title = "YouTube", onClose = onClose)
+        if (!fullscreen) {
+            PlayerTopBar(title = "YouTube", onClose = onClose)
+        }
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(16f / 9f)
+                .then(
+                    if (fullscreen) {
+                        Modifier.fillMaxSize()
+                    } else {
+                        Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+                    },
+                )
                 .background(Color.Black),
         ) {
             AndroidView(
@@ -1712,6 +1814,31 @@ private fun YouTubePlayerScreen(video: YoutubeVideo, onClose: () -> Unit) {
                 },
                 modifier = Modifier.fillMaxSize(),
             )
+            val cueText = if (selectedSubtitle != null && subtitleCues.isNotEmpty()) {
+                activeSubtitleCue(subtitleCues, playerPosition)
+            } else {
+                null
+            }
+            if (!cueText.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(
+                            horizontal = 16.dp,
+                            vertical = if (fullscreen) 28.dp else 40.dp,
+                        )
+                        .background(Color(0xB3000000), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                ) {
+                    Text(
+                        text = cueText,
+                        color = Color.White,
+                        fontSize = if (fullscreen) 18.sp else 14.sp,
+                        lineHeight = if (fullscreen) 24.sp else 19.sp,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
             when (val current = status) {
                 is YouTubePlaybackUi.Loading -> Box(
                     modifier = Modifier.fillMaxSize().background(Color(0x99000000)),
@@ -1749,6 +1876,25 @@ private fun YouTubePlayerScreen(video: YoutubeVideo, onClose: () -> Unit) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    OverlayCircleButton(
+                        onClick = { fullscreen = !fullscreen },
+                        enabled = true,
+                    ) {
+                        Icon(
+                            imageVector = if (fullscreen) {
+                                Icons.Default.FullscreenExit
+                            } else {
+                                Icons.Default.Fullscreen
+                            },
+                            contentDescription = if (fullscreen) {
+                                "Keluar layar penuh"
+                            } else {
+                                "Layar penuh"
+                            },
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                     OverlayCircleButton(
                         onClick = { showDownloadSheet = true },
                         enabled = status is YouTubePlaybackUi.Ready &&
@@ -1849,6 +1995,11 @@ private fun YouTubePlayerScreen(video: YoutubeVideo, onClose: () -> Unit) {
                     controlsLocked = true
                     menuPage = null
                 },
+                fullscreen = fullscreen,
+                onToggleFullscreen = {
+                    menuPage = null
+                    fullscreen = !fullscreen
+                },
             )
         }
         val downloadResolved = resolved
@@ -1862,7 +2013,7 @@ private fun YouTubePlayerScreen(video: YoutubeVideo, onClose: () -> Unit) {
                 onDismiss = { showDownloadSheet = false },
             )
         }
-        Column(
+        if (!fullscreen) Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
@@ -2226,6 +2377,8 @@ private fun PlayerMenuSheet(
     sleepTimerMinutes: Int?,
     onSelectSleepTimer: (Int?) -> Unit,
     onLockScreen: () -> Unit,
+    fullscreen: Boolean,
+    onToggleFullscreen: () -> Unit,
 ) {
     Dialog(
         onDismissRequest = onDismiss,
@@ -2289,6 +2442,15 @@ private fun PlayerMenuSheet(
                             subtitle = subtitleSummary,
                             showChevron = true,
                             onClick = { onPageChange(PlayerMenuPage.Subtitles) },
+                        )
+                        PlayerMenuRow(
+                            icon = if (fullscreen) {
+                                Icons.Default.FullscreenExit
+                            } else {
+                                Icons.Default.Fullscreen
+                            },
+                            title = if (fullscreen) "Keluar layar penuh" else "Layar penuh",
+                            onClick = onToggleFullscreen,
                         )
                         PlayerMenuRow(
                             icon = Icons.Default.Lock,
@@ -2490,12 +2652,17 @@ private fun PlayerMenuRow(
 }
 
 @Composable
-private fun YouTubePlaylistScreen(playlist: YoutubePlaylist, onClose: () -> Unit) {
+private fun YouTubePlaylistScreen(
+    playlist: YoutubePlaylist,
+    onClose: () -> Unit,
+    onDownloadPlaylist: (String) -> Unit,
+) {
     var attempt by remember(playlist.url) { mutableIntStateOf(0) }
     var loading by remember(playlist.url) { mutableStateOf(true) }
     var error by remember(playlist.url) { mutableStateOf<String?>(null) }
     var entries by remember(playlist.url) { mutableStateOf<List<YouTubePlaylistEntry>>(emptyList()) }
-    var selected by remember(playlist.url) { mutableStateOf<YouTubePlaylistEntry?>(null) }
+    var queue by remember(playlist.url) { mutableStateOf<List<YouTubePlaylistEntry>>(emptyList()) }
+    var currentIndex by remember(playlist.url) { mutableStateOf<Int?>(null) }
 
     LaunchedEffect(playlist.url, attempt) {
         loading = true
@@ -2513,7 +2680,14 @@ private fun YouTubePlaylistScreen(playlist: YoutubePlaylist, onClose: () -> Unit
         }
     }
 
-    val current = selected
+    val playFrom: (List<YouTubePlaylistEntry>, Int) -> Unit = { order, index ->
+        if (order.isNotEmpty()) {
+            queue = order
+            currentIndex = index.coerceIn(0, order.lastIndex)
+        }
+    }
+
+    val current = currentIndex?.let { index -> queue.getOrNull(index) }
     if (current != null) {
         YouTubePlayerScreen(
             video = YoutubeVideo(
@@ -2524,7 +2698,15 @@ private fun YouTubePlaylistScreen(playlist: YoutubePlaylist, onClose: () -> Unit
                 published = "",
                 duration = "",
             ),
-            onClose = { selected = null },
+            onClose = { currentIndex = null },
+            onVideoEnded = {
+                val next = currentIndex?.plus(1)
+                if (next != null && next < queue.size) {
+                    currentIndex = next
+                } else {
+                    currentIndex = null
+                }
+            },
         )
         return
     }
@@ -2544,6 +2726,35 @@ private fun YouTubePlaylistScreen(playlist: YoutubePlaylist, onClose: () -> Unit
                 fontSize = 12.sp,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
+        }
+        if (!loading && error == null && entries.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FlatButton(
+                    text = "Putar semua",
+                    primary = true,
+                    icon = Icons.Default.PlayArrow,
+                    onClick = { playFrom(entries, 0) },
+                )
+                FlatButton(
+                    text = "Acak",
+                    primary = false,
+                    icon = Icons.Default.Shuffle,
+                    onClick = { playFrom(entries.shuffled(), 0) },
+                )
+                FlatButton(
+                    text = "Unduh",
+                    primary = false,
+                    icon = Icons.Default.Download,
+                    onClick = { onDownloadPlaylist(playlist.url) },
+                )
+            }
         }
         when {
             loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -2580,7 +2791,7 @@ private fun YouTubePlaylistScreen(playlist: YoutubePlaylist, onClose: () -> Unit
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { selected = entry }
+                            .clickable { playFrom(entries, index) }
                             .padding(horizontal = 16.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -2598,6 +2809,12 @@ private fun YouTubePlaylistScreen(playlist: YoutubePlaylist, onClose: () -> Unit
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
+                        )
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = "Putar",
+                            tint = ColorMuted,
+                            modifier = Modifier.size(18.dp),
                         )
                     }
                     HorizontalDivider(color = ColorDivider)

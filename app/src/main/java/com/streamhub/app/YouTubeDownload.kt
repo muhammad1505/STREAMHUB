@@ -8,15 +8,21 @@ import android.provider.MediaStore
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
+import com.yausername.youtubedl_android.YoutubeDL
+import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.exceptions.ExtractionException
+import java.io.File
 import java.io.IOException
 import java.net.URI
 import java.net.URLDecoder
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal sealed interface YouTubeDownloadTarget {
     data class Video(val videoId: String) : YouTubeDownloadTarget
@@ -247,9 +253,194 @@ private fun videoMimeType(extension: String): String = when (extension) {
 private fun audioMimeType(extension: String): String =
     if (extension == "webm") "audio/webm" else "audio/mp4"
 
+internal fun ytDlpFormatSelector(choice: YouTubeDownloadChoice): String = when (choice) {
+    is YouTubeDownloadChoice.VideoWithAudio -> {
+        val height = choice.height
+        if (height != null) {
+            "best[height<=$height][ext=mp4]/best[height<=$height]/best[ext=mp4]/best"
+        } else {
+            "best[ext=mp4]/best"
+        }
+    }
+    is YouTubeDownloadChoice.VideoOnly -> {
+        val height = choice.height
+        "bestvideo[height<=$height][ext=mp4]/bestvideo[height<=$height]/bestvideo"
+    }
+    is YouTubeDownloadChoice.AudioOnly -> {
+        val itag = choice.itag
+        if (itag != null) {
+            "bestaudio[format_id=$itag]/bestaudio[ext=m4a]/bestaudio"
+        } else {
+            "bestaudio[ext=m4a]/bestaudio"
+        }
+    }
+}
+
+private fun ytDlpFileNameSuffix(choice: YouTubeDownloadChoice): String = when (choice) {
+    is YouTubeDownloadChoice.VideoWithAudio -> ""
+    is YouTubeDownloadChoice.VideoOnly -> "_${choice.height}p_tanpa_suara"
+    is YouTubeDownloadChoice.AudioOnly -> "_audio"
+}
+
+private fun mimeTypeForFileExtension(extension: String, audioOnly: Boolean): String {
+    val lower = extension.lowercase(Locale.US)
+    if (audioOnly) {
+        return when (lower) {
+            "webm" -> "audio/webm"
+            "mp3" -> "audio/mpeg"
+            "opus" -> "audio/opus"
+            "ogg" -> "audio/ogg"
+            "flac" -> "audio/flac"
+            else -> "audio/mp4"
+        }
+    }
+    return when (lower) {
+        "webm" -> "video/webm"
+        "mkv" -> "video/x-matroska"
+        "3gp" -> "video/3gpp"
+        "mov" -> "video/quicktime"
+        else -> "video/mp4"
+    }
+}
+
+private val ytDlpInitLock = Any()
+private val ytDlpInitialized = AtomicBoolean(false)
+
+private fun ensureYtDlpInitialized(context: Context) {
+    if (ytDlpInitialized.get()) return
+    synchronized(ytDlpInitLock) {
+        if (!ytDlpInitialized.get()) {
+            YoutubeDL.getInstance().init(context.applicationContext)
+            ytDlpInitialized.set(true)
+        }
+    }
+}
+
+// Downloads with yt-dlp into a private temp folder, then copies the result into
+// Downloads/STREAMHUB through MediaStore. The bundled yt-dlp has no ffmpeg, so
+// format selection stays on single-file streams (muxed video+audio, video-only,
+// or audio-only); the caller falls back to the native stream downloader when
+// yt-dlp cannot start or fails.
+private suspend fun downloadWithYtDlp(
+    context: Context,
+    videoId: String,
+    fallbackTitle: String,
+    resolvedTitle: String,
+    choice: YouTubeDownloadChoice,
+    onProgress: (Int) -> Unit,
+): String {
+    ensureYtDlpInitialized(context)
+    val appContext = context.applicationContext
+    val root = File(appContext.cacheDir, "ytdlp").apply { mkdirs() }
+    val tempDir = File(root, "job_${System.nanoTime()}").apply { mkdirs() }
+    try {
+        val request = YoutubeDLRequest("https://www.youtube.com/watch?v=$videoId")
+        request.addOption("--no-playlist")
+        request.addOption("--no-mtime")
+        request.addOption("--newline")
+        request.addOption("--no-warnings")
+        request.addOption("-f", ytDlpFormatSelector(choice))
+        request.addOption(
+            "-o",
+            "${tempDir.absolutePath}/%(title).80B_%(id)s.%(ext)s",
+        )
+        val processId = "streamhub-$videoId-${System.nanoTime()}"
+        val response = try {
+            runInterruptible {
+                YoutubeDL.getInstance().execute(request, processId) { progress, _, _ ->
+                    if (progress.isFinite() && progress >= 0f) {
+                        onProgress(progress.toInt().coerceIn(0, 99))
+                    }
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
+            throw cancelled
+        }
+        if (response.exitCode != 0) {
+            throw IOException("yt-dlp gagal mengunduh video.")
+        }
+        val downloaded = tempDir.listFiles()
+            ?.filter { file ->
+                file.isFile && file.length() > 0 &&
+                    !file.name.endsWith(".part") && !file.name.endsWith(".ytdl")
+            }
+            ?.maxByOrNull { it.lastModified() }
+            ?: throw IOException("File hasil unduhan yt-dlp tidak ditemukan.")
+        val extension = downloaded.extension.lowercase(Locale.US).ifBlank { "mp4" }
+        val titleFromFile = downloaded.nameWithoutExtension.removeSuffix("_$videoId").trim()
+        val title = titleFromFile
+            .ifBlank { resolvedTitle }
+            .ifBlank { fallbackTitle }
+            .ifBlank { "video_$videoId" }
+        val fileName =
+            "${sanitizeFileName(title)}_$videoId${ytDlpFileNameSuffix(choice)}.$extension"
+        val mimeType = mimeTypeForFileExtension(extension, choice is YouTubeDownloadChoice.AudioOnly)
+        copyFileToMediaStore(context, downloaded, fileName, mimeType, onProgress)
+        onProgress(100)
+        return fileName
+    } finally {
+        runCatching { tempDir.deleteRecursively() }
+    }
+}
+
+private suspend fun copyFileToMediaStore(
+    context: Context,
+    source: File,
+    fileName: String,
+    mimeType: String,
+    onProgress: (Int) -> Unit,
+) {
+    val resolver = context.applicationContext.contentResolver
+    val values = ContentValues().apply {
+        put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+        put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+        put(
+            MediaStore.MediaColumns.RELATIVE_PATH,
+            "${Environment.DIRECTORY_DOWNLOADS}/STREAMHUB",
+        )
+        put(MediaStore.MediaColumns.IS_PENDING, 1)
+    }
+    val itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+        ?: throw IOException("Tidak dapat membuat file unduhan.")
+    try {
+        resolver.openOutputStream(itemUri)?.use { output ->
+            source.inputStream().use { input ->
+                val buffer = ByteArray(64 * 1024)
+                val total = source.length()
+                var written = 0L
+                var lastPercent = -1
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    output.write(buffer, 0, read)
+                    written += read
+                    if (total > 0) {
+                        val percent = ((written * 100) / total).toInt().coerceIn(0, 99)
+                        if (percent != lastPercent) {
+                            lastPercent = percent
+                            onProgress(percent)
+                        }
+                    }
+                }
+            }
+        } ?: throw IOException("Tidak dapat membuka file unduhan.")
+        resolver.update(
+            itemUri,
+            ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
+            null,
+            null,
+        )
+    } catch (error: Throwable) {
+        runCatching { resolver.delete(itemUri, null, null) }
+        throw error
+    }
+}
+
 // Downloads the selected YouTube stream into Downloads/STREAMHUB through
 // MediaStore. Video-only and audio-only choices are saved as separate files;
-// the app cannot merge them on the device without a muxer.
+// yt-dlp is the primary engine and the native stream downloader is the fallback.
 @UnstableApi
 internal suspend fun downloadYouTubeVideo(
     context: Context,
@@ -259,7 +450,41 @@ internal suspend fun downloadYouTubeVideo(
     choice: YouTubeDownloadChoice = YouTubeDownloadChoice.VideoWithAudio(preferredHeight),
     onProgress: (Int) -> Unit = {},
 ): String = withContext(Dispatchers.IO) {
-    val resolved = YouTubeStreamResolver.resolve(videoId)
+    val resolved = try {
+        YouTubeStreamResolver.resolve(videoId)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Throwable) {
+        null
+    }
+    val ytDlpFileName = try {
+        downloadWithYtDlp(
+            context = context,
+            videoId = videoId,
+            fallbackTitle = fallbackTitle,
+            resolvedTitle = resolved?.title.orEmpty(),
+            choice = choice,
+            onProgress = onProgress,
+        )
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Throwable) {
+        null
+    }
+    if (ytDlpFileName != null) return@withContext ytDlpFileName
+    val actualResolved = resolved ?: YouTubeStreamResolver.resolve(videoId)
+    downloadWithNativeStream(context, videoId, fallbackTitle, actualResolved, choice, onProgress)
+}
+
+@UnstableApi
+private suspend fun downloadWithNativeStream(
+    context: Context,
+    videoId: String,
+    fallbackTitle: String,
+    resolved: ResolvedYouTubePlayback,
+    choice: YouTubeDownloadChoice,
+    onProgress: (Int) -> Unit,
+): String {
     val target = resolveYouTubeDownloadStream(resolved, choice)
     val streamUrl = target.url
 
@@ -295,7 +520,7 @@ internal suspend fun downloadYouTubeVideo(
                 var written = 0L
                 var lastPercent = -1
                 while (true) {
-                    ensureActive()
+                    currentCoroutineContext().ensureActive()
                     val read = dataSource.read(buffer, 0, buffer.size)
                     if (read == C.RESULT_END_OF_INPUT) break
                     if (read <= 0) continue

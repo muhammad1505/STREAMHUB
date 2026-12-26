@@ -179,6 +179,84 @@ class YouTubeExtrasTest {
     }
 
     @Test
+    fun subtitleFetchUrlForcesWebVttAndDropsTranslation() {
+        assertEquals(
+            "https://www.youtube.com/api/timedtext?v=abc&lang=id&fmt=vtt",
+            subtitleFetchUrl("https://www.youtube.com/api/timedtext?v=abc&lang=id&fmt=ttml&tlang=en"),
+        )
+        assertEquals(
+            "https://www.youtube.com/api/timedtext?lang=id&fmt=vtt",
+            subtitleFetchUrl("https://www.youtube.com/api/timedtext?lang=id"),
+        )
+        assertEquals("", subtitleFetchUrl("  "))
+    }
+
+    @Test
+    fun parseSubtitleCuesReadsWebVttAndFindsActiveCue() {
+        val vtt = """
+            WEBVTT
+
+            NOTE komentar
+
+            00:00:01.000 --> 00:00:03.500 align:start position:0%
+            Halo <c>dunia</c>
+            baris dua
+
+            1
+            00:00:04.000 --> 00:00:05.000
+            Selesai &amp; jelas
+        """.trimIndent()
+
+        val cues = parseSubtitleCues(vtt)
+        assertEquals(2, cues.size)
+        assertEquals(1000L, cues[0].startMs)
+        assertEquals(3500L, cues[0].endMs)
+        assertEquals("Halo dunia\nbaris dua", cues[0].text)
+        assertEquals("Selesai & jelas", cues[1].text)
+        assertEquals("Halo dunia\nbaris dua", activeSubtitleCue(cues, 2000L))
+        assertNull(activeSubtitleCue(cues, 3800L))
+        assertEquals("Selesai & jelas", activeSubtitleCue(cues, 4500L))
+    }
+
+    @Test
+    fun parseSubtitleCuesReadsSrtAndTtmlFallback() {
+        val srt = "1\n00:00:01,500 --> 00:00:02,000\nHai\n"
+        val srtCues = parseSubtitleCues(srt)
+        assertEquals(1, srtCues.size)
+        assertEquals(1500L, srtCues[0].startMs)
+        assertEquals("Hai", srtCues[0].text)
+
+        val ttml = "<tt><body><div><p begin=\"00:00:01.000\" end=\"00:00:02.000\">Tes</p></div></body></tt>"
+        val ttmlCues = parseSubtitleCues(ttml)
+        assertEquals(1, ttmlCues.size)
+        assertEquals("Tes", ttmlCues[0].text)
+    }
+
+    @Test
+    fun ytDlpFormatSelectorMapsDownloadChoices() {
+        assertEquals(
+            "best[height<=1080][ext=mp4]/best[height<=1080]/best[ext=mp4]/best",
+            ytDlpFormatSelector(YouTubeDownloadChoice.VideoWithAudio(1080)),
+        )
+        assertEquals(
+            "best[ext=mp4]/best",
+            ytDlpFormatSelector(YouTubeDownloadChoice.VideoWithAudio(null)),
+        )
+        assertEquals(
+            "bestvideo[height<=720][ext=mp4]/bestvideo[height<=720]/bestvideo",
+            ytDlpFormatSelector(YouTubeDownloadChoice.VideoOnly(720)),
+        )
+        assertEquals(
+            "bestaudio[format_id=251]/bestaudio[ext=m4a]/bestaudio",
+            ytDlpFormatSelector(YouTubeDownloadChoice.AudioOnly(251)),
+        )
+        assertEquals(
+            "bestaudio[ext=m4a]/bestaudio",
+            ytDlpFormatSelector(YouTubeDownloadChoice.AudioOnly(null)),
+        )
+    }
+
+    @Test
     fun interleaveVideosRoundRobinsAndDeduplicates() {
         fun video(id: String) = YoutubeVideo(
             id = id,
