@@ -6,9 +6,6 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
-import android.webkit.WebChromeClient
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -60,6 +57,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.CancellationException
@@ -597,7 +597,7 @@ private fun ExploreScreen(padding: PaddingValues, onOpenCategory: (Int) -> Unit)
         }
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "Feed diambil dari hasil pencarian publik YouTube. Pemutaran memakai pemutar embed resmi.",
+            text = "Feed diambil dari hasil pencarian publik YouTube. Pemutaran video memakai extractor pihak ketiga tanpa iklan.",
             color = ColorMuted,
             fontSize = 11.sp,
             lineHeight = 16.sp,
@@ -931,46 +931,6 @@ private fun FlatButton(
 private fun PlayerDialog(request: PlaybackRequest, onClose: () -> Unit) {
     val context = LocalContext.current
     val isYouTube = request is PlaybackRequest.YouTube
-    val youtubeVideo = (request as? PlaybackRequest.YouTube)?.video
-    val mediaUri: Uri? = when (request) {
-        is PlaybackRequest.Local -> request.uri
-        is PlaybackRequest.Direct -> Uri.parse(request.url)
-        is PlaybackRequest.YouTube -> null
-    }
-    val exoPlayer = remember(request) {
-        if (isYouTube) {
-            null
-        } else {
-            ExoPlayer.Builder(context).build().apply {
-                mediaUri?.let { setMediaItem(MediaItem.fromUri(it)) }
-                prepare()
-                playWhenReady = true
-            }
-        }
-    }
-    val webView = remember(request) {
-        if (youtubeVideo != null) {
-            WebView(context).apply {
-                setBackgroundColor(android.graphics.Color.BLACK)
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                settings.mediaPlaybackRequiresUserGesture = false
-                webViewClient = WebViewClient()
-                webChromeClient = WebChromeClient()
-                loadUrl(youTubeEmbedUrl(youtubeVideo.id), youTubeEmbedHeaders())
-            }
-        } else {
-            null
-        }
-    }
-
-    DisposableEffect(request) {
-        onDispose {
-            exoPlayer?.release()
-            webView?.stopLoading()
-            webView?.destroy()
-        }
-    }
 
     Dialog(
         onDismissRequest = onClose,
@@ -1013,17 +973,9 @@ private fun PlayerDialog(request: PlaybackRequest, onClose: () -> Unit) {
                     .aspectRatio(16f / 9f)
                     .background(Color.Black),
             ) {
-                if (webView != null) {
-                    AndroidView(factory = { webView }, modifier = Modifier.fillMaxSize())
-                } else {
-                    AndroidView(
-                        factory = { ctx ->
-                            PlayerView(ctx).apply {
-                                this.player = exoPlayer
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize(),
-                    )
+                when (request) {
+                    is PlaybackRequest.YouTube -> YouTubeVideoPane(request.video)
+                    else -> DirectMediaPane(request)
                 }
             }
             if (request is PlaybackRequest.YouTube) {
@@ -1057,7 +1009,7 @@ private fun PlayerDialog(request: PlaybackRequest, onClose: () -> Unit) {
                     HorizontalDivider(color = ColorDivider)
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        text = "Video diputar melalui pemutar embed resmi YouTube. Iklan dan pembatasan YouTube tetap berlaku.",
+                        text = "Video diputar lewat extractor pihak ketiga tanpa iklan. Ini bukan pemutar resmi YouTube dan bisa gagal bila YouTube mengubah sistemnya.",
                         color = ColorMuted,
                         fontSize = 12.sp,
                         lineHeight = 18.sp,
@@ -1109,6 +1061,127 @@ private fun PlayerDialog(request: PlaybackRequest, onClose: () -> Unit) {
                     )
                 }
             }
+        }
+    }
+}
+
+@UnstableApi
+@Composable
+private fun DirectMediaPane(request: PlaybackRequest) {
+    val context = LocalContext.current
+    val mediaUri: Uri = when (request) {
+        is PlaybackRequest.Local -> request.uri
+        is PlaybackRequest.Direct -> Uri.parse(request.url)
+        is PlaybackRequest.YouTube -> return
+    }
+    val exoPlayer = remember(request) {
+        ExoPlayer.Builder(context).build().apply {
+            setMediaItem(MediaItem.fromUri(mediaUri))
+            prepare()
+            playWhenReady = true
+        }
+    }
+    DisposableEffect(request) {
+        onDispose { exoPlayer.release() }
+    }
+    AndroidView(
+        factory = { ctx -> PlayerView(ctx).apply { player = exoPlayer } },
+        modifier = Modifier.fillMaxSize(),
+    )
+}
+
+private sealed interface YouTubePlaybackUi {
+    data object Loading : YouTubePlaybackUi
+    data object Ready : YouTubePlaybackUi
+    data class Error(val message: String) : YouTubePlaybackUi
+}
+
+@UnstableApi
+@Composable
+private fun YouTubeVideoPane(video: YoutubeVideo) {
+    val context = LocalContext.current
+    var attempt by remember(video.id) { mutableIntStateOf(0) }
+    var status by remember(video.id) { mutableStateOf<YouTubePlaybackUi>(YouTubePlaybackUi.Loading) }
+    var player by remember(video.id) { mutableStateOf<ExoPlayer?>(null) }
+
+    DisposableEffect(video.id) {
+        onDispose {
+            player?.release()
+            player = null
+        }
+    }
+
+    LaunchedEffect(video.id, attempt) {
+        player?.release()
+        player = null
+        status = YouTubePlaybackUi.Loading
+        try {
+            val mediaSource = withContext(Dispatchers.IO) {
+                val resolved = YouTubeStreamResolver.resolve(video.id)
+                YouTubePlaybackBuilder.buildMediaSource(resolved)
+            }
+            val exoPlayer = ExoPlayer.Builder(context).build().apply {
+                addListener(object : Player.Listener {
+                    override fun onPlayerError(error: PlaybackException) {
+                        status = YouTubePlaybackUi.Error(youtubePlaybackErrorMessage(error))
+                    }
+                })
+                setMediaSource(mediaSource)
+                prepare()
+                playWhenReady = true
+            }
+            player = exoPlayer
+            status = YouTubePlaybackUi.Ready
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            status = YouTubePlaybackUi.Error(youtubePlaybackErrorMessage(error))
+        }
+    }
+
+    LaunchedEffect(status) {
+        if (status is YouTubePlaybackUi.Error) {
+            player?.release()
+            player = null
+        }
+    }
+
+    val activePlayer = player
+    if (activePlayer != null && status is YouTubePlaybackUi.Ready) {
+        AndroidView(
+            factory = { ctx -> PlayerView(ctx).apply { player = activePlayer } },
+            update = { view -> view.player = activePlayer },
+            modifier = Modifier.fillMaxSize(),
+        )
+    } else {
+        when (val current = status) {
+            is YouTubePlaybackUi.Loading -> Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("Menyiapkan video...", color = ColorMuted, fontSize = 13.sp)
+            }
+            is YouTubePlaybackUi.Error -> Column(
+                modifier = Modifier.fillMaxSize().padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text(
+                    text = current.message,
+                    color = ColorMuted,
+                    fontSize = 13.sp,
+                    textAlign = TextAlign.Center,
+                    lineHeight = 18.sp,
+                )
+                Spacer(Modifier.height(12.dp))
+                FlatButton(
+                    text = "Coba lagi",
+                    primary = true,
+                    onClick = { attempt++ },
+                    modifier = Modifier.width(150.dp),
+                )
+            }
+            is YouTubePlaybackUi.Ready -> Unit
         }
     }
 }

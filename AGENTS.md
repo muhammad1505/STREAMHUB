@@ -165,3 +165,17 @@ mkdir -p /tmp/opencode/streamhub-release
 gh release download v<versi> -D /tmp/opencode/streamhub-release
 (cd /tmp/opencode/streamhub-release && sha256sum -c SHA256SUMS)
 ```
+
+## 10. Pemutaran YouTube
+
+- Pemutaran YouTube memakai NewPipeExtractor (`com.github.TeamNewPipe:NewPipeExtractor:v0.27.1`
+  via JitPack) dan Media3 ExoPlayer, bukan WebView embed resmi.
+- Jangan menaikkan versi extractor tanpa memeriksa kompatibilitas Kotlin/Gradle,
+  dependency transitif, dan aturan R8. Jangan hapus core library desugaring
+  selama bytecode extractor masih memakai API Java 11+.
+- Pendekatan ini tidak resmi: bisa melanggar ketentuan YouTube, tidak cocok
+  untuk Play Store, dan rawan rusak saat YouTube berubah. Jangan menambah
+  ad-blocking lain, bypass DRM, login akun, atau fitur unduhan YouTube tanpa
+  persetujuan pengguna.
+- Keep rule Rhino/NewPipe/protobuf di `app/proguard-rules.pro` harus spesifik.
+  Jangan memperluasnya ke seluruh package tanpa kebutuhan yang terbukti.

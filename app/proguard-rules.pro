@@ -14,3 +14,29 @@
 
 # Keep readable file names and line numbers in crash reports.
 -keepattributes SourceFile,LineNumberTable
+
+# NewPipeExtractor memuat pola timeago lewat reflection.
+-keep class org.schabi.newpipe.extractor.timeago.patterns.** { *; }
+
+# Rhino mengeksekusi JavaScript player YouTube lewat engine scripts.
+-keep class org.mozilla.javascript.** { *; }
+-keep class org.mozilla.classfile.ClassFileWriter
+-dontwarn org.mozilla.javascript.JavaToJSONConverters
+-dontwarn org.mozilla.javascript.tools.**
+-keep class javax.script.** { *; }
+-dontwarn javax.script.**
+-keep class jdk.dynalink.** { *; }
+-dontwarn jdk.dynalink.**
+
+# Protobuf-lite menyimpan field lewat reflection.
+-keepclassmembers class * extends com.google.protobuf.GeneratedMessageLite {
+    <fields>;
+}
+
+# NewPipeExtractor menyimpan sebagian objek sebagai Serializable.
+-keepclassmembers class * implements java.io.Serializable {
+    static final long serialVersionUID;
+    !static !transient <fields>;
+    private void writeObject(java.io.ObjectOutputStream);
+    private void readObject(java.io.ObjectInputStream);
+}
