@@ -98,15 +98,109 @@ internal data class ResolvedYouTubePlayback(
     val title: String,
     val uploader: String,
     val durationSeconds: Long,
+    val viewCount: Long,
+    val likeCount: Long,
+    val muxedStreams: List<VideoStream>,
+    val videoOnlyStreams: List<VideoStream>,
+    val audioStreams: List<AudioStream>,
+)
+
+internal data class SelectedYouTubeStreams(
     val muxed: VideoStream?,
     val videoOnly: VideoStream?,
     val audio: AudioStream?,
 )
 
+internal fun selectYouTubeStreams(
+    resolved: ResolvedYouTubePlayback,
+    height: Int?,
+): SelectedYouTubeStreams {
+    val muxedOptions = resolved.muxedStreams.map { it.toTrackOption() }
+    val videoOptions = resolved.videoOnlyStreams.map { it.toTrackOption() }
+    val audioOptions = resolved.audioStreams.map { it.toTrackOption() }
+    if (height == null) {
+        return SelectedYouTubeStreams(
+            muxed = resolveVideo(resolved.muxedStreams, pickMuxedVideo(muxedOptions)),
+            videoOnly = resolveVideo(resolved.videoOnlyStreams, pickVideoOnly(videoOptions)),
+            audio = resolveAudio(resolved.audioStreams, pickAudio(audioOptions)),
+        )
+    }
+    val muxed = resolveVideo(
+        resolved.muxedStreams,
+        pickMuxedVideo(muxedOptions.filter { it.height == height }),
+    )
+    if (muxed != null) {
+        return SelectedYouTubeStreams(muxed = muxed, videoOnly = null, audio = null)
+    }
+    return SelectedYouTubeStreams(
+        muxed = null,
+        videoOnly = resolveVideo(
+            resolved.videoOnlyStreams,
+            pickVideoOnly(videoOptions.filter { it.height == height }),
+        ),
+        audio = resolveAudio(resolved.audioStreams, pickAudio(audioOptions)),
+    )
+}
+
+internal fun availableQualityHeights(resolved: ResolvedYouTubePlayback): List<Int> {
+    val muxedOptions = resolved.muxedStreams.map { it.toTrackOption() }
+    val videoOptions = resolved.videoOnlyStreams.map { it.toTrackOption() }
+    val hasAudio = pickAudio(resolved.audioStreams.map { it.toTrackOption() }) != null
+    return qualityHeights(muxedOptions, videoOptions, hasAudio)
+}
+
+internal fun qualityHeights(
+    muxedTracks: List<TrackOption>,
+    videoOnlyTracks: List<TrackOption>,
+    hasAudio: Boolean,
+): List<Int> {
+    val heights = HashSet<Int>()
+    muxedTracks
+        .filter { !it.videoOnly && it.url.isNotBlank() && it.height in 1..MAX_VIDEO_HEIGHT }
+        .forEach { heights.add(it.height) }
+    if (hasAudio) {
+        videoOnlyTracks
+            .filter { it.videoOnly && it.url.isNotBlank() && it.height in 1..MAX_VIDEO_HEIGHT }
+            .forEach { heights.add(it.height) }
+    }
+    return heights.sortedDescending()
+}
+
+private fun resolveVideo(streams: List<VideoStream>, option: TrackOption?): VideoStream? =
+    option?.let { choice ->
+        streams.firstOrNull { it.itag == choice.itag && it.content == choice.url }
+    }
+
+private fun resolveAudio(streams: List<AudioStream>, option: TrackOption?): AudioStream? =
+    option?.let { choice ->
+        streams.firstOrNull { it.itag == choice.itag && it.content == choice.url }
+    }
+
+internal fun formatCount(count: Long): String {
+    if (count < 0) return "-"
+    return when {
+        count >= 1_000_000_000L -> formatCompact(count, 1_000_000_000.0, "M")
+        count >= 1_000_000L -> formatCompact(count, 1_000_000.0, "jt")
+        count >= 1_000L -> formatCompact(count, 1_000.0, "rb")
+        else -> count.toString()
+    }
+}
+
+private fun formatCompact(count: Long, divisor: Double, suffix: String): String {
+    val value = count / divisor
+    val rounded = kotlin.math.round(value * 10) / 10
+    val text = if (rounded % 1.0 == 0.0) {
+        rounded.toLong().toString()
+    } else {
+        rounded.toString().replace('.', ',')
+    }
+    return "$text $suffix"
+}
+
 internal object YouTubeStreamResolver {
     private val initialized = AtomicBoolean(false)
 
-    private fun ensureInitialized() {
+    fun ensureInitialized() {
         if (initialized.compareAndSet(false, true)) {
             NewPipe.init(
                 NewPipeDownloader(),
@@ -126,34 +220,26 @@ internal object YouTubeStreamResolver {
         val videoOnlyStreams = info.videoOnlyStreams.orEmpty()
         val audioStreams = info.audioStreams.orEmpty()
 
-        val muxedChoice = pickMuxedVideo(videoStreams.map { it.toOption() })
-        val muxed = muxedChoice?.let { choice ->
-            videoStreams.firstOrNull { it.itag == choice.itag && it.content == choice.url }
-        }
-        val videoChoice = pickVideoOnly(videoOnlyStreams.map { it.toOption() })
-        val videoOnly = videoChoice?.let { choice ->
-            videoOnlyStreams.firstOrNull { it.itag == choice.itag && it.content == choice.url }
-        }
-        val audioChoice = pickAudio(audioStreams.map { it.toOption() })
-        val audio = audioChoice?.let { choice ->
-            audioStreams.firstOrNull { it.itag == choice.itag && it.content == choice.url }
-        }
-
-        if (muxed == null && (videoOnly == null || audio == null)) {
+        val hasMuxed = pickMuxedVideo(videoStreams.map { it.toTrackOption() }) != null
+        val hasSplit = pickVideoOnly(videoOnlyStreams.map { it.toTrackOption() }) != null &&
+            pickAudio(audioStreams.map { it.toTrackOption() }) != null
+        if (!hasMuxed && !hasSplit) {
             throw ExtractionException("Tidak ada stream YouTube yang dapat diputar.")
         }
         return ResolvedYouTubePlayback(
             title = info.name.orEmpty(),
             uploader = info.uploaderName.orEmpty(),
             durationSeconds = info.duration,
-            muxed = muxed,
-            videoOnly = videoOnly,
-            audio = audio,
+            viewCount = info.viewCount,
+            likeCount = info.likeCount,
+            muxedStreams = videoStreams,
+            videoOnlyStreams = videoOnlyStreams,
+            audioStreams = audioStreams,
         )
     }
 }
 
-private fun VideoStream.toOption(): TrackOption = TrackOption(
+internal fun VideoStream.toTrackOption(): TrackOption = TrackOption(
     url = content.orEmpty(),
     itag = itag,
     mimeType = format?.mimeType.orEmpty(),
@@ -163,7 +249,7 @@ private fun VideoStream.toOption(): TrackOption = TrackOption(
     videoOnly = isVideoOnly,
 )
 
-private fun AudioStream.toOption(): TrackOption = TrackOption(
+internal fun AudioStream.toTrackOption(): TrackOption = TrackOption(
     url = content.orEmpty(),
     itag = itag,
     mimeType = format?.mimeType.orEmpty(),

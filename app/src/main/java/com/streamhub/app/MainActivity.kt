@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
+import android.view.LayoutInflater
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -26,6 +27,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -64,7 +66,9 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.schabi.newpipe.extractor.Page
 
 private data class FeedCategory(
     val label: String,
@@ -90,6 +94,12 @@ private sealed interface PlaybackRequest {
     data class YouTube(val video: YoutubeVideo) : PlaybackRequest
 }
 
+private data class YouTubeTaskState(
+    val videoId: String? = null,
+    val label: String,
+    val percent: Int? = null,
+)
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
@@ -107,7 +117,9 @@ fun StreamHubApp() {
     var feedReload by remember { mutableIntStateOf(0) }
     var lastLocalUri by remember { mutableStateOf<Uri?>(null) }
     var activePlayback by remember { mutableStateOf<PlaybackRequest?>(null) }
+    var youtubeTask by remember { mutableStateOf<YouTubeTaskState?>(null) }
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val feedQuery = if (submittedQuery.isNotBlank()) {
         submittedQuery
     } else {
@@ -154,6 +166,106 @@ fun StreamHubApp() {
         searchText = ""
         feedReload++
         tab = "Home"
+    }
+
+    val startYouTubeVideoDownload: (String, String, Int?) -> Unit = { videoId, title, height ->
+        if (youtubeTask != null) {
+            Toast.makeText(context, "Tunggu unduhan sebelumnya selesai", Toast.LENGTH_SHORT).show()
+        } else {
+            youtubeTask = YouTubeTaskState(videoId = videoId, label = "Menyiapkan unduhan...")
+            scope.launch {
+                try {
+                    val fileName = downloadYouTubeVideo(
+                        context = context,
+                        videoId = videoId,
+                        fallbackTitle = title,
+                        preferredHeight = height,
+                    ) { percent ->
+                        scope.launch {
+                            val current = youtubeTask
+                            if (current != null && current.videoId == videoId) {
+                                youtubeTask = current.copy(percent = percent)
+                            }
+                        }
+                    }
+                    Toast.makeText(
+                        context,
+                        "Tersimpan di Downloads/STREAMHUB: $fileName",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Toast.makeText(
+                        context,
+                        youtubePlaybackErrorMessage(error),
+                        Toast.LENGTH_LONG,
+                    ).show()
+                } finally {
+                    youtubeTask = null
+                }
+            }
+        }
+    }
+
+    val startYouTubePlaylistDownload: (String) -> Unit = { playlistUrl ->
+        if (youtubeTask != null) {
+            Toast.makeText(context, "Tunggu unduhan sebelumnya selesai", Toast.LENGTH_SHORT).show()
+        } else {
+            youtubeTask = YouTubeTaskState(label = "Memuat daftar playlist...")
+            scope.launch {
+                try {
+                    val entries = withContext(Dispatchers.IO) {
+                        YouTubePlaylistLoader.load(playlistUrl)
+                    }
+                    if (entries.isEmpty()) {
+                        Toast.makeText(
+                            context,
+                            "Playlist tidak berisi video yang dapat diunduh.",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    } else {
+                        var downloaded = 0
+                        entries.forEachIndexed { index, entry ->
+                            val label = "Mengunduh ${index + 1}/${entries.size}: ${entry.title}"
+                            youtubeTask = YouTubeTaskState(
+                                videoId = entry.videoId,
+                                label = label,
+                                percent = 0,
+                            )
+                            downloadYouTubeVideo(
+                                context = context,
+                                videoId = entry.videoId,
+                                fallbackTitle = entry.title,
+                            ) { percent ->
+                                scope.launch {
+                                    val current = youtubeTask
+                                    if (current != null) {
+                                        youtubeTask = current.copy(percent = percent)
+                                    }
+                                }
+                            }
+                            downloaded++
+                        }
+                        Toast.makeText(
+                            context,
+                            "Selesai: $downloaded video diunduh ke Downloads/STREAMHUB",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Toast.makeText(
+                        context,
+                        youtubePlaybackErrorMessage(error),
+                        Toast.LENGTH_LONG,
+                    ).show()
+                } finally {
+                    youtubeTask = null
+                }
+            }
+        }
     }
 
     MaterialTheme(
@@ -206,6 +318,10 @@ fun StreamHubApp() {
                         feedReload++
                     },
                     onOpenVideo = { video -> activePlayback = PlaybackRequest.YouTube(video) },
+                    downloadingVideoId = youtubeTask?.videoId,
+                    onDownloadVideo = { video ->
+                        startYouTubeVideoDownload(video.id, video.title, null)
+                    },
                 )
                 "Explore" -> ExploreScreen(
                     padding = padding,
@@ -215,6 +331,13 @@ fun StreamHubApp() {
                     padding = padding,
                     onPlayUrl = { url -> activePlayback = PlaybackRequest.Direct(url) },
                     onDownload = { url -> enqueueDownload(context, url) },
+                    youtubeTask = youtubeTask,
+                    onDownloadYouTubeVideo = { videoId ->
+                        startYouTubeVideoDownload(videoId, "", null)
+                    },
+                    onDownloadYouTubePlaylist = { url ->
+                        startYouTubePlaylistDownload(url)
+                    },
                 )
                 "Library" -> LibraryScreen(
                     padding = padding,
@@ -289,6 +412,8 @@ private fun HomeScreen(
     errorMessage: String?,
     onReload: () -> Unit,
     onOpenVideo: (YoutubeVideo) -> Unit,
+    downloadingVideoId: String?,
+    onDownloadVideo: (YoutubeVideo) -> Unit,
 ) {
     Column(Modifier.fillMaxSize().padding(padding)) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 10.dp, bottom = 10.dp)) {
@@ -394,7 +519,12 @@ private fun HomeScreen(
                             )
                         }
                         items(videos, key = { it.id }) { video ->
-                            VideoCard(video = video, onClick = { onOpenVideo(video) })
+                            VideoCard(
+                                video = video,
+                                onClick = { onOpenVideo(video) },
+                                downloading = downloadingVideoId == video.id,
+                                onDownload = { onDownloadVideo(video) },
+                            )
                         }
                     }
                 }
@@ -481,7 +611,12 @@ private fun CategoryChip(label: String, selected: Boolean, onClick: () -> Unit) 
 }
 
 @Composable
-private fun VideoCard(video: YoutubeVideo, onClick: () -> Unit) {
+private fun VideoCard(
+    video: YoutubeVideo,
+    onClick: () -> Unit,
+    downloading: Boolean,
+    onDownload: () -> Unit,
+) {
     Column(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
         Box(
             modifier = Modifier
@@ -508,6 +643,30 @@ private fun VideoCard(video: YoutubeVideo, onClick: () -> Unit) {
                         .background(Color(0xCC000000), RoundedCornerShape(4.dp))
                         .padding(horizontal = 5.dp, vertical = 2.dp),
                 )
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .size(34.dp)
+                    .background(Color(0xCC000000), RoundedCornerShape(17.dp))
+                    .clickable(enabled = !downloading, onClick = onDownload),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (downloading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        color = ColorAccent,
+                        strokeWidth = 2.dp,
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.Download,
+                        contentDescription = "Unduh video",
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
@@ -610,9 +769,14 @@ private fun DownloadsScreen(
     padding: PaddingValues,
     onPlayUrl: (String) -> Unit,
     onDownload: (String) -> Unit,
+    youtubeTask: YouTubeTaskState?,
+    onDownloadYouTubeVideo: (String) -> Unit,
+    onDownloadYouTubePlaylist: (String) -> Unit,
 ) {
     var url by rememberSaveable { mutableStateOf("") }
     val valid = isAllowedHttpsMediaUrl(url)
+    var youtubeUrl by rememberSaveable { mutableStateOf("") }
+    val youtubeTarget = parseYouTubeDownloadTarget(youtubeUrl)
 
     Column(
         modifier = Modifier
@@ -622,7 +786,70 @@ private fun DownloadsScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        ScreenHeader("Downloads", "Putar atau unduh media dari tautan HTTPS yang diizinkan")
+        ScreenHeader("Downloads", "Unduh video YouTube, playlist, atau tautan media HTTPS yang diizinkan")
+        FlatPanel {
+            Text(
+                text = "Video atau playlist YouTube",
+                color = ColorTextPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Tempel tautan video (youtu.be/... atau watch?v=...) atau tautan playlist (playlist?list=...). Unduhan YouTube memakai stream gabungan audio+video ke Downloads/STREAMHUB.",
+                color = ColorMuted,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+            )
+            Spacer(Modifier.height(12.dp))
+            FlatInput(
+                value = youtubeUrl,
+                onValueChange = { youtubeUrl = it },
+                placeholder = "https://www.youtube.com/watch?v=...",
+                keyboardType = KeyboardType.Uri,
+                imeAction = ImeAction.Done,
+            )
+            Spacer(Modifier.height(12.dp))
+            val youtubeButtonText = when (youtubeTarget) {
+                is YouTubeDownloadTarget.Playlist -> "Unduh playlist"
+                is YouTubeDownloadTarget.Video -> "Unduh video"
+                null -> "Unduh YouTube"
+            }
+            FlatButton(
+                text = youtubeButtonText,
+                primary = true,
+                enabled = youtubeTarget != null && youtubeTask == null,
+                icon = Icons.Default.Download,
+                onClick = {
+                    when (val target = youtubeTarget) {
+                        is YouTubeDownloadTarget.Playlist -> onDownloadYouTubePlaylist(target.url)
+                        is YouTubeDownloadTarget.Video -> onDownloadYouTubeVideo(target.videoId)
+                        null -> Unit
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (youtubeTask != null) {
+                Spacer(Modifier.height(10.dp))
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().height(2.dp),
+                    color = ColorAccent,
+                    trackColor = ColorSurfaceVariant,
+                )
+                Spacer(Modifier.height(6.dp))
+                val progressText = if (youtubeTask.percent != null) {
+                    "${youtubeTask.label} • ${youtubeTask.percent}%"
+                } else {
+                    youtubeTask.label
+                }
+                Text(
+                    text = progressText,
+                    color = ColorMuted,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                )
+            }
+        }
         FlatPanel {
             Text(
                 text = "Tautan media langsung",
@@ -929,9 +1156,6 @@ private fun FlatButton(
 
 @Composable
 private fun PlayerDialog(request: PlaybackRequest, onClose: () -> Unit) {
-    val context = LocalContext.current
-    val isYouTube = request is PlaybackRequest.YouTube
-
     Dialog(
         onDismissRequest = onClose,
         properties = DialogProperties(
@@ -939,131 +1163,86 @@ private fun PlayerDialog(request: PlaybackRequest, onClose: () -> Unit) {
             decorFitsSystemWindows = false,
         ),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(ColorBackground)
-                .statusBarsPadding()
-                .navigationBarsPadding(),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = onClose, modifier = Modifier.size(44.dp)) {
-                    Icon(
-                        imageVector = Icons.Default.ArrowBack,
-                        contentDescription = "Kembali",
-                        tint = ColorTextPrimary,
-                    )
-                }
-                Text(
-                    text = if (isYouTube) "YouTube" else "Pemutar",
-                    color = ColorTextPrimary,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-                    .background(Color.Black),
-            ) {
-                when (request) {
-                    is PlaybackRequest.YouTube -> YouTubeVideoPane(request.video)
-                    else -> DirectMediaPane(request)
-                }
-            }
-            if (request is PlaybackRequest.YouTube) {
-                Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                    Text(
-                        text = request.video.title,
-                        color = ColorTextPrimary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        lineHeight = 22.sp,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    if (request.video.channel.isNotBlank()) {
-                        Text(
-                            text = request.video.channel,
-                            color = ColorTextPrimary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                    }
-                    val meta = listOf(request.video.views, request.video.published)
-                        .filter { it.isNotBlank() }
-                        .joinToString(" • ")
-                    if (meta.isNotBlank()) {
-                        Text(text = meta, color = ColorMuted, fontSize = 12.sp)
-                    }
-                    Spacer(Modifier.height(16.dp))
-                    HorizontalDivider(color = ColorDivider)
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        text = "Video diputar lewat extractor pihak ketiga tanpa iklan. Ini bukan pemutar resmi YouTube dan bisa gagal bila YouTube mengubah sistemnya.",
-                        color = ColorMuted,
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp,
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    FlatButton(
-                        text = "Buka di YouTube",
-                        primary = false,
-                        icon = Icons.Default.OpenInNew,
-                        onClick = {
-                            try {
-                                context.startActivity(
-                                    Intent(
-                                        Intent.ACTION_VIEW,
-                                        Uri.parse("https://www.youtube.com/watch?v=${request.video.id}"),
-                                    ),
-                                )
-                                onClose()
-                            } catch (_: Exception) {
-                                Toast.makeText(context, "Tidak dapat membuka YouTube", Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            } else {
-                Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                    val title = when (request) {
-                        is PlaybackRequest.Local -> request.uri.lastPathSegment ?: "Media lokal"
-                        is PlaybackRequest.Direct -> request.url
-                            .substringAfterLast('/')
-                            .substringBefore('?')
-                            .ifBlank { request.url }
-                        else -> ""
-                    }
-                    Text(
-                        text = title,
-                        color = ColorTextPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = if (request is PlaybackRequest.Local) "File lokal" else "Tautan media langsung",
-                        color = ColorMuted,
-                        fontSize = 12.sp,
-                    )
-                }
-            }
+        when (request) {
+            is PlaybackRequest.YouTube -> YouTubePlayerScreen(video = request.video, onClose = onClose)
+            else -> DirectMediaScreen(request = request, onClose = onClose)
         }
     }
 }
+
+@Composable
+private fun PlayerTopBar(title: String, onClose: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClick = onClose, modifier = Modifier.size(44.dp)) {
+            Icon(
+                imageVector = Icons.Default.ArrowBack,
+                contentDescription = "Kembali",
+                tint = ColorTextPrimary,
+            )
+        }
+        Text(
+            text = title,
+            color = ColorTextPrimary,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun DirectMediaScreen(request: PlaybackRequest, onClose: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ColorBackground)
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+    ) {
+        PlayerTopBar(title = "Pemutar", onClose = onClose)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .background(Color.Black),
+        ) {
+            DirectMediaPane(request)
+        }
+        Column(Modifier.fillMaxWidth().padding(16.dp)) {
+            val title = when (request) {
+                is PlaybackRequest.Local -> request.uri.lastPathSegment ?: "Media lokal"
+                is PlaybackRequest.Direct -> request.url
+                    .substringAfterLast('/')
+                    .substringBefore('?')
+                    .ifBlank { request.url }
+                else -> ""
+            }
+            Text(
+                text = title,
+                color = ColorTextPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = if (request is PlaybackRequest.Local) "File lokal" else "Tautan media langsung",
+                color = ColorMuted,
+                fontSize = 12.sp,
+            )
+        }
+    }
+}
+
+@UnstableApi
+private fun createPlayerView(context: Context): PlayerView =
+    LayoutInflater.from(context).inflate(R.layout.view_media_player, null) as PlayerView
 
 @UnstableApi
 @Composable
@@ -1085,7 +1264,8 @@ private fun DirectMediaPane(request: PlaybackRequest) {
         onDispose { exoPlayer.release() }
     }
     AndroidView(
-        factory = { ctx -> PlayerView(ctx).apply { player = exoPlayer } },
+        factory = { ctx -> createPlayerView(ctx).apply { player = exoPlayer } },
+        update = { view -> if (view.player !== exoPlayer) view.player = exoPlayer },
         modifier = Modifier.fillMaxSize(),
     )
 }
@@ -1096,41 +1276,68 @@ private sealed interface YouTubePlaybackUi {
     data class Error(val message: String) : YouTubePlaybackUi
 }
 
+private data class YouTubeCommentsState(
+    val loading: Boolean = true,
+    val comments: List<YouTubeComment> = emptyList(),
+    val totalCount: Int = 0,
+    val disabled: Boolean = false,
+    val nextPage: Page? = null,
+    val loadingMore: Boolean = false,
+    val error: String? = null,
+)
+
+private sealed interface YouTubeDownloadUi {
+    data object Idle : YouTubeDownloadUi
+    data class Running(val percent: Int?) : YouTubeDownloadUi
+    data class Done(val fileName: String) : YouTubeDownloadUi
+    data class Error(val message: String) : YouTubeDownloadUi
+}
+
 @UnstableApi
 @Composable
-private fun YouTubeVideoPane(video: YoutubeVideo) {
+private fun YouTubePlayerScreen(video: YoutubeVideo, onClose: () -> Unit) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var attempt by remember(video.id) { mutableIntStateOf(0) }
+    var commentsAttempt by remember(video.id) { mutableIntStateOf(0) }
     var status by remember(video.id) { mutableStateOf<YouTubePlaybackUi>(YouTubePlaybackUi.Loading) }
-    var player by remember(video.id) { mutableStateOf<ExoPlayer?>(null) }
+    var resolved by remember(video.id) { mutableStateOf<ResolvedYouTubePlayback?>(null) }
+    var selectedHeight by remember(video.id) { mutableStateOf<Int?>(null) }
+    var qualities by remember(video.id) { mutableStateOf<List<Int>>(emptyList()) }
+    var comments by remember(video.id) { mutableStateOf(YouTubeCommentsState()) }
+    var download by remember(video.id) { mutableStateOf<YouTubeDownloadUi>(YouTubeDownloadUi.Idle) }
 
-    DisposableEffect(video.id) {
-        onDispose {
-            player?.release()
-            player = null
+    val exoPlayer = remember(video.id) {
+        ExoPlayer.Builder(context).build().apply {
+            addListener(object : Player.Listener {
+                override fun onPlayerError(error: PlaybackException) {
+                    status = YouTubePlaybackUi.Error(youtubePlaybackErrorMessage(error))
+                }
+            })
         }
+    }
+    DisposableEffect(video.id) {
+        onDispose { exoPlayer.release() }
     }
 
     LaunchedEffect(video.id, attempt) {
-        player?.release()
-        player = null
+        exoPlayer.stop()
+        exoPlayer.clearMediaItems()
+        resolved = null
         status = YouTubePlaybackUi.Loading
+        selectedHeight = null
+        qualities = emptyList()
+        download = YouTubeDownloadUi.Idle
         try {
-            val mediaSource = withContext(Dispatchers.IO) {
-                val resolved = YouTubeStreamResolver.resolve(video.id)
-                YouTubePlaybackBuilder.buildMediaSource(resolved)
+            val playback = withContext(Dispatchers.IO) {
+                val resolvedPlayback = YouTubeStreamResolver.resolve(video.id)
+                resolvedPlayback to YouTubePlaybackBuilder.buildMediaSource(resolvedPlayback, null)
             }
-            val exoPlayer = ExoPlayer.Builder(context).build().apply {
-                addListener(object : Player.Listener {
-                    override fun onPlayerError(error: PlaybackException) {
-                        status = YouTubePlaybackUi.Error(youtubePlaybackErrorMessage(error))
-                    }
-                })
-                setMediaSource(mediaSource)
-                prepare()
-                playWhenReady = true
-            }
-            player = exoPlayer
+            resolved = playback.first
+            qualities = availableQualityHeights(playback.first)
+            exoPlayer.setMediaSource(playback.second)
+            exoPlayer.prepare()
+            exoPlayer.playWhenReady = true
             status = YouTubePlaybackUi.Ready
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -1139,49 +1346,461 @@ private fun YouTubeVideoPane(video: YoutubeVideo) {
         }
     }
 
-    LaunchedEffect(status) {
-        if (status is YouTubePlaybackUi.Error) {
-            player?.release()
-            player = null
+    LaunchedEffect(video.id, commentsAttempt) {
+        comments = YouTubeCommentsState()
+        try {
+            val page = withContext(Dispatchers.IO) { YouTubeCommentsLoader.loadFirst(video.id) }
+            comments = YouTubeCommentsState(
+                loading = false,
+                comments = page.comments,
+                totalCount = page.totalCount,
+                disabled = page.disabled,
+                nextPage = page.nextPage,
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            comments = YouTubeCommentsState(
+                loading = false,
+                error = "Komentar tidak dapat dimuat.",
+            )
         }
     }
 
-    val activePlayer = player
-    if (activePlayer != null && status is YouTubePlaybackUi.Ready) {
-        AndroidView(
-            factory = { ctx -> PlayerView(ctx).apply { player = activePlayer } },
-            update = { view -> view.player = activePlayer },
-            modifier = Modifier.fillMaxSize(),
-        )
-    } else {
-        when (val current = status) {
-            is YouTubePlaybackUi.Loading -> Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("Menyiapkan video...", color = ColorMuted, fontSize = 13.sp)
+    val onSelectQuality: (Int?) -> Unit = { height ->
+        val currentResolved = resolved
+        if (height != selectedHeight && currentResolved != null && status is YouTubePlaybackUi.Ready) {
+            val previous = selectedHeight
+            selectedHeight = height
+            scope.launch {
+                try {
+                    val source = withContext(Dispatchers.IO) {
+                        YouTubePlaybackBuilder.buildMediaSource(currentResolved, height)
+                    }
+                    val position = exoPlayer.currentPosition
+                    val wasPlaying = exoPlayer.playWhenReady
+                    exoPlayer.setMediaSource(source, position)
+                    exoPlayer.prepare()
+                    exoPlayer.playWhenReady = wasPlaying
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    selectedHeight = previous
+                    Toast.makeText(context, youtubePlaybackErrorMessage(error), Toast.LENGTH_SHORT).show()
+                }
             }
-            is YouTubePlaybackUi.Error -> Column(
-                modifier = Modifier.fillMaxSize().padding(16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
+        }
+    }
+
+    val onDownloadClick: () -> Unit = {
+        if (download !is YouTubeDownloadUi.Running) {
+            download = YouTubeDownloadUi.Running(null)
+            scope.launch {
+                try {
+                    val fileName = downloadYouTubeVideo(
+                        context = context,
+                        videoId = video.id,
+                        fallbackTitle = video.title,
+                        preferredHeight = selectedHeight,
+                    ) { percent ->
+                        scope.launch {
+                            if (download is YouTubeDownloadUi.Running) {
+                                download = YouTubeDownloadUi.Running(percent)
+                            }
+                        }
+                    }
+                    download = YouTubeDownloadUi.Done(fileName)
+                    Toast.makeText(
+                        context,
+                        "Tersimpan di Downloads/STREAMHUB: $fileName",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    val message = youtubePlaybackErrorMessage(error)
+                    download = YouTubeDownloadUi.Error(message)
+                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    val loadMoreComments: () -> Unit = {
+        val page = comments.nextPage
+        if (page != null && !comments.loadingMore) {
+            comments = comments.copy(loadingMore = true, error = null)
+            scope.launch {
+                try {
+                    val more = withContext(Dispatchers.IO) {
+                        YouTubeCommentsLoader.loadMore(video.id, page)
+                    }
+                    comments = comments.copy(
+                        comments = comments.comments + more.comments,
+                        nextPage = more.nextPage,
+                        loadingMore = false,
+                    )
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    comments = comments.copy(
+                        loadingMore = false,
+                        error = "Gagal memuat komentar berikutnya.",
+                    )
+                }
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ColorBackground)
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+    ) {
+        PlayerTopBar(title = "YouTube", onClose = onClose)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .background(Color.Black),
+        ) {
+            AndroidView(
+                factory = { ctx -> createPlayerView(ctx).apply { player = exoPlayer } },
+                update = { view -> if (view.player !== exoPlayer) view.player = exoPlayer },
+                modifier = Modifier.fillMaxSize(),
+            )
+            when (val current = status) {
+                is YouTubePlaybackUi.Loading -> Box(
+                    modifier = Modifier.fillMaxSize().background(Color(0x99000000)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("Menyiapkan video...", color = ColorMuted, fontSize = 13.sp)
+                }
+                is YouTubePlaybackUi.Error -> Column(
+                    modifier = Modifier.fillMaxSize().padding(16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Text(
+                        text = current.message,
+                        color = ColorTextPrimary,
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center,
+                        lineHeight = 18.sp,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    FlatButton(
+                        text = "Coba lagi",
+                        primary = true,
+                        onClick = { attempt++ },
+                        modifier = Modifier.width(150.dp),
+                    )
+                }
+                is YouTubePlaybackUi.Ready -> Unit
+            }
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+        ) {
+            Text(
+                text = video.title.ifBlank { resolved?.title.orEmpty() },
+                color = ColorTextPrimary,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                lineHeight = 22.sp,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val channel = video.channel.ifBlank { resolved?.uploader.orEmpty() }
+            if (channel.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
                 Text(
-                    text = current.message,
+                    text = channel,
+                    color = ColorTextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+            val meta = listOf(video.views, video.published, video.duration)
+                .filter { it.isNotBlank() }
+                .joinToString(" • ")
+            if (meta.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(text = meta, color = ColorMuted, fontSize = 12.sp)
+            }
+
+            Spacer(Modifier.height(12.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val likeCount = resolved?.likeCount ?: -1L
+                StatChip(
+                    icon = Icons.Default.ThumbUp,
+                    text = if (likeCount >= 0) "${formatCount(likeCount)} suka" else "Suka tidak tersedia",
+                    modifier = Modifier.weight(1f),
+                )
+                StatChip(
+                    icon = Icons.Default.ThumbDown,
+                    text = "Dislike disembunyikan YouTube",
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlatButton(
+                    text = if (download is YouTubeDownloadUi.Running) "Mengunduh..." else "Unduh video",
+                    primary = true,
+                    enabled = status is YouTubePlaybackUi.Ready &&
+                        resolved != null && download !is YouTubeDownloadUi.Running,
+                    icon = Icons.Default.Download,
+                    onClick = onDownloadClick,
+                    modifier = Modifier.weight(1f),
+                )
+                FlatButton(
+                    text = "Buka di YouTube",
+                    primary = false,
+                    icon = Icons.Default.OpenInNew,
+                    onClick = {
+                        try {
+                            context.startActivity(
+                                Intent(
+                                    Intent.ACTION_VIEW,
+                                    Uri.parse("https://www.youtube.com/watch?v=${video.id}"),
+                                ),
+                            )
+                            onClose()
+                        } catch (_: Exception) {
+                            Toast.makeText(context, "Tidak dapat membuka YouTube", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            when (val current = download) {
+                is YouTubeDownloadUi.Running -> {
+                    Spacer(Modifier.height(10.dp))
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth().height(2.dp),
+                        color = ColorAccent,
+                        trackColor = ColorSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    val progressText = if (current.percent != null) {
+                        "Mengunduh ${current.percent}% (stream gabungan audio+video)"
+                    } else {
+                        "Menyiapkan unduhan..."
+                    }
+                    Text(text = progressText, color = ColorMuted, fontSize = 12.sp)
+                }
+                is YouTubeDownloadUi.Done -> {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "Tersimpan di Downloads/STREAMHUB: ${current.fileName}",
+                        color = ColorMuted,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                    )
+                }
+                is YouTubeDownloadUi.Error -> {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = current.message,
+                        color = ColorAccent,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                    )
+                }
+                is YouTubeDownloadUi.Idle -> Unit
+            }
+
+            if (qualities.isNotEmpty()) {
+                Spacer(Modifier.height(14.dp))
+                Text("Resolusi", color = ColorMuted, fontSize = 12.sp)
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CategoryChip(
+                        label = "Otomatis",
+                        selected = selectedHeight == null,
+                        onClick = { onSelectQuality(null) },
+                    )
+                    qualities.forEach { height ->
+                        CategoryChip(
+                            label = "${height}p",
+                            selected = selectedHeight == height,
+                            onClick = { onSelectQuality(height) },
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+            HorizontalDivider(color = ColorDivider)
+            Spacer(Modifier.height(14.dp))
+            val commentTitle = if (comments.totalCount > 0) {
+                "Komentar (${formatCount(comments.totalCount.toLong())})"
+            } else {
+                "Komentar"
+            }
+            Text(
+                text = commentTitle,
+                color = ColorTextPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.height(8.dp))
+            when {
+                comments.loading -> Text(
+                    text = "Memuat komentar...",
                     color = ColorMuted,
                     fontSize = 13.sp,
-                    textAlign = TextAlign.Center,
-                    lineHeight = 18.sp,
                 )
-                Spacer(Modifier.height(12.dp))
-                FlatButton(
-                    text = "Coba lagi",
-                    primary = true,
-                    onClick = { attempt++ },
-                    modifier = Modifier.width(150.dp),
+                comments.disabled -> Text(
+                    text = "Komentar dinonaktifkan untuk video ini.",
+                    color = ColorMuted,
+                    fontSize = 13.sp,
+                )
+                comments.error != null && comments.comments.isEmpty() -> Column {
+                    Text(
+                        text = comments.error,
+                        color = ColorMuted,
+                        fontSize = 13.sp,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    FlatButton(
+                        text = "Coba lagi",
+                        primary = false,
+                        onClick = { commentsAttempt++ },
+                        modifier = Modifier.width(140.dp),
+                    )
+                }
+                comments.comments.isEmpty() -> Text(
+                    text = "Belum ada komentar.",
+                    color = ColorMuted,
+                    fontSize = 13.sp,
+                )
+                else -> {
+                    comments.comments.forEach { comment ->
+                        CommentRow(comment)
+                    }
+                    if (comments.nextPage != null) {
+                        Spacer(Modifier.height(6.dp))
+                        FlatButton(
+                            text = if (comments.loadingMore) "Memuat..." else "Muat lebih banyak komentar",
+                            primary = false,
+                            enabled = !comments.loadingMore,
+                            onClick = loadMoreComments,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    comments.error?.let { message ->
+                        Spacer(Modifier.height(6.dp))
+                        Text(text = message, color = ColorAccent, fontSize = 12.sp)
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+            Text(
+                text = "Video diputar lewat extractor pihak ketiga tanpa iklan. Ini bukan pemutar resmi YouTube dan bisa gagal bila YouTube mengubah sistemnya. Jumlah dislike kini disembunyikan oleh YouTube.",
+                color = ColorMuted,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+            )
+            Spacer(Modifier.height(20.dp))
+        }
+    }
+}
+
+@Composable
+private fun StatChip(icon: ImageVector, text: String, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier
+            .background(ColorSurfaceVariant, RoundedCornerShape(8.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = ColorMuted,
+            modifier = Modifier.size(16.dp),
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = text,
+            color = ColorTextPrimary,
+            fontSize = 12.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun CommentRow(comment: YouTubeComment) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .background(ColorSurfaceVariant, RoundedCornerShape(15.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = comment.author.trim().take(1).uppercase().ifBlank { "?" },
+                color = ColorAccent,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = comment.author,
+                    color = ColorTextPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (comment.pinned) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "Disematkan",
+                        color = ColorAccent,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = comment.text,
+                color = ColorTextPrimary,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+            )
+            Spacer(Modifier.height(3.dp))
+            val details = mutableListOf<String>()
+            if (comment.published.isNotBlank()) details.add(comment.published)
+            if (comment.likeCount > 0) details.add("${formatCount(comment.likeCount.toLong())} suka")
+            if (details.isNotEmpty()) {
+                Text(
+                    text = details.joinToString(" • "),
+                    color = ColorMuted,
+                    fontSize = 11.sp,
                 )
             }
-            is YouTubePlaybackUi.Ready -> Unit
         }
     }
 }

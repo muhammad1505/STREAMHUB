@@ -20,15 +20,21 @@ import java.io.ByteArrayInputStream
 // fall back to progressive sources if that fails.
 @UnstableApi
 internal object YouTubePlaybackBuilder {
-    fun buildMediaSource(resolved: ResolvedYouTubePlayback): MediaSource {
-        val muxed = resolved.muxed
+    fun buildMediaSource(resolved: ResolvedYouTubePlayback, height: Int? = null): MediaSource {
+        val selected = selectYouTubeStreams(resolved, height)
+        val muxed = selected.muxed
         if (muxed != null) {
             return buildProgressiveMediaSource(requireUrl(muxed.content))
         }
-        val video = resolved.videoOnly
-        val audio = resolved.audio
+        val video = selected.videoOnly
+        val audio = selected.audio
         if (video == null || audio == null) {
-            throw ExtractionException("Stream YouTube tidak lengkap.")
+            val message = if (height != null) {
+                "Kualitas ${height}p tidak tersedia untuk video ini."
+            } else {
+                "Stream YouTube tidak lengkap."
+            }
+            throw ExtractionException(message)
         }
         val videoSource = buildStreamMediaSource(video, resolved.durationSeconds)
         val audioSource = buildStreamMediaSource(audio, resolved.durationSeconds)
