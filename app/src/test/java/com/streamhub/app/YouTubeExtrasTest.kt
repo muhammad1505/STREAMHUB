@@ -126,4 +126,35 @@ class YouTubeExtrasTest {
         assertFalse(cleaned.contains('"'))
         assertTrue(cleaned.startsWith("Belajar Kotlin"))
     }
+
+    @Test
+    fun formatDurationUsesClockFormat() {
+        assertEquals("0:00", formatDuration(0))
+        assertEquals("1:05", formatDuration(65))
+        assertEquals("1:02:05", formatDuration(3725))
+        assertEquals("", formatDuration(-1))
+    }
+
+    @Test
+    fun localizeUploadDateTranslatesEnglishRelativeTime() {
+        assertEquals("5 hari lalu", localizeUploadDate("5 days ago"))
+        assertEquals("Disiarkan 21 jam lalu", localizeUploadDate("Streamed 21 hours ago"))
+        assertEquals("2 hari yang lalu", localizeUploadDate("2 hari yang lalu"))
+        assertEquals("", localizeUploadDate("  "))
+    }
+
+    @Test
+    fun commentInitialSkipsAtSymbol() {
+        assertEquals("J", commentInitial("@JetpackGamer456"))
+        assertEquals("A", commentInitial("  @andi  "))
+        assertEquals("?", commentInitial("@"))
+        assertEquals("?", commentInitial(""))
+    }
+
+    @Test
+    fun cleanYouTubeDescriptionRemovesHtmlAndNormalizesLines() {
+        val raw = "Halo<br>Dunia <a href=\"https://contoh.test\">tautan</a> &amp; lagi<br><br><br>Selesai"
+        val cleaned = cleanYouTubeDescription(raw)
+        assertEquals("Halo\nDunia tautan & lagi\n\nSelesai", cleaned)
+    }
 }

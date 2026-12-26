@@ -18,8 +18,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -42,8 +45,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
@@ -77,7 +82,7 @@ private data class FeedCategory(
 )
 
 private val FeedCategories = listOf(
-    FeedCategory("Rekomendasi", "trending indonesia", Icons.Default.Whatshot),
+    FeedCategory("Rekomendasi", "viral hari ini", Icons.Default.Whatshot),
     FeedCategory("Musik", "musik populer indonesia", Icons.Default.MusicNote),
     FeedCategory("Gaming", "gameplay indonesia", Icons.Default.SportsEsports),
     FeedCategory("Berita", "berita indonesia hari ini", Icons.Default.Newspaper),
@@ -92,6 +97,7 @@ private sealed interface PlaybackRequest {
     data class Local(val uri: Uri) : PlaybackRequest
     data class Direct(val url: String) : PlaybackRequest
     data class YouTube(val video: YoutubeVideo) : PlaybackRequest
+    data class YouTubePlaylist(val playlist: YoutubePlaylist) : PlaybackRequest
 }
 
 private data class YouTubeTaskState(
@@ -125,18 +131,22 @@ fun StreamHubApp() {
     } else {
         FeedCategories[categoryIndex].query
     }
-    var videos by remember { mutableStateOf<List<YoutubeVideo>>(emptyList()) }
+    var feed by remember { mutableStateOf(YoutubeHomeFeed()) }
     var feedLoading by remember { mutableStateOf(true) }
     var feedError by remember { mutableStateOf<String?>(null) }
+    val showHomeShelves = submittedQuery.isBlank() &&
+        (categoryIndex == 0 || FeedCategories[categoryIndex].label == "Musik")
 
-    LaunchedEffect(feedQuery, feedReload) {
+    LaunchedEffect(feedQuery, showHomeShelves, feedReload) {
         feedLoading = true
         feedError = null
-        videos = emptyList()
+        feed = YoutubeHomeFeed()
         try {
-            val result = withContext(Dispatchers.IO) { YouTubeBrowser.search(feedQuery) }
-            videos = result
-            if (result.isEmpty()) feedError = "Tidak ada video yang ditemukan."
+            val result = YouTubeHomeLoader.load(feedQuery, showHomeShelves)
+            feed = result
+            if (result.videos.isEmpty() && result.albums.isEmpty() && result.mixes.isEmpty()) {
+                feedError = "Tidak ada video yang ditemukan."
+            }
             feedLoading = false
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -310,14 +320,12 @@ fun StreamHubApp() {
                     submittedQuery = submittedQuery,
                     feedQuery = feedQuery,
                     feedReload = feedReload,
-                    videos = videos,
+                    feed = feed,
                     loading = feedLoading,
                     errorMessage = feedError,
-                    onReload = {
-                        YouTubeBrowser.invalidate(feedQuery)
-                        feedReload++
-                    },
+                    onReload = { feedReload++ },
                     onOpenVideo = { video -> activePlayback = PlaybackRequest.YouTube(video) },
+                    onOpenPlaylist = { playlist -> activePlayback = PlaybackRequest.YouTubePlaylist(playlist) },
                     downloadingVideoId = youtubeTask?.videoId,
                     onDownloadVideo = { video ->
                         startYouTubeVideoDownload(video.id, video.title, null)
@@ -407,11 +415,12 @@ private fun HomeScreen(
     submittedQuery: String,
     feedQuery: String,
     feedReload: Int,
-    videos: List<YoutubeVideo>,
+    feed: YoutubeHomeFeed,
     loading: Boolean,
     errorMessage: String?,
     onReload: () -> Unit,
     onOpenVideo: (YoutubeVideo) -> Unit,
+    onOpenPlaylist: (YoutubePlaylist) -> Unit,
     downloadingVideoId: String?,
     onDownloadVideo: (YoutubeVideo) -> Unit,
 ) {
@@ -507,24 +516,37 @@ private fun HomeScreen(
                         item {
                             val title = when {
                                 submittedQuery.isNotBlank() -> "Hasil untuk \"$submittedQuery\""
-                                FeedCategories[selectedCategoryIndex].label == "Rekomendasi" -> "Rekomendasi video"
+                                FeedCategories[selectedCategoryIndex].label == "Rekomendasi" ->
+                                    "Rekomendasi video harian"
                                 else -> "Rekomendasi ${FeedCategories[selectedCategoryIndex].label}"
                             }
-                            Text(
-                                text = title,
-                                color = ColorTextPrimary,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                            )
+                            SectionHeader(title)
                         }
-                        items(videos, key = { it.id }) { video ->
+                        items(feed.videos, key = { it.id }) { video ->
                             VideoCard(
                                 video = video,
                                 onClick = { onOpenVideo(video) },
                                 downloading = downloadingVideoId == video.id,
                                 onDownload = { onDownloadVideo(video) },
                             )
+                        }
+                        if (feed.albums.isNotEmpty()) {
+                            item { SectionHeader("Album") }
+                            item {
+                                PlaylistShelf(
+                                    playlists = feed.albums,
+                                    onOpenPlaylist = onOpenPlaylist,
+                                )
+                            }
+                        }
+                        if (feed.mixes.isNotEmpty()) {
+                            item { SectionHeader("Mix playlist") }
+                            item {
+                                PlaylistShelf(
+                                    playlists = feed.mixes,
+                                    onOpenPlaylist = onOpenPlaylist,
+                                )
+                            }
                         }
                     }
                 }
@@ -607,6 +629,90 @@ private fun CategoryChip(label: String, selected: Boolean, onClick: () -> Unit) 
             fontSize = 13.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
         )
+    }
+}
+
+@Composable
+private fun SectionHeader(text: String) {
+    Text(
+        text = text,
+        color = ColorTextPrimary,
+        fontSize = 16.sp,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+    )
+}
+
+@Composable
+private fun PlaylistShelf(
+    playlists: List<YoutubePlaylist>,
+    onOpenPlaylist: (YoutubePlaylist) -> Unit,
+) {
+    LazyRow(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        items(playlists, key = { it.url }) { playlist ->
+            PlaylistCard(playlist = playlist, onClick = { onOpenPlaylist(playlist) })
+        }
+    }
+}
+
+@Composable
+private fun PlaylistCard(playlist: YoutubePlaylist, onClick: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .width(190.dp)
+            .clickable(onClick = onClick),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(8.dp))
+                .background(ColorSurfaceVariant),
+        ) {
+            RemoteThumbnail(
+                url = playlist.thumbnailUrl,
+                contentDescription = playlist.title,
+                modifier = Modifier.fillMaxSize(),
+            )
+            if (playlist.videoCount.isNotBlank()) {
+                Text(
+                    text = playlist.videoCount,
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(6.dp)
+                        .background(Color(0xCC000000), RoundedCornerShape(4.dp))
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = playlist.title,
+            color = ColorTextPrimary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            lineHeight = 17.sp,
+        )
+        if (playlist.channel.isNotBlank()) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = playlist.channel,
+                color = ColorMuted,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.height(6.dp))
     }
 }
 
@@ -1165,6 +1271,8 @@ private fun PlayerDialog(request: PlaybackRequest, onClose: () -> Unit) {
     ) {
         when (request) {
             is PlaybackRequest.YouTube -> YouTubePlayerScreen(video = request.video, onClose = onClose)
+            is PlaybackRequest.YouTubePlaylist ->
+                YouTubePlaylistScreen(playlist = request.playlist, onClose = onClose)
             else -> DirectMediaScreen(request = request, onClose = onClose)
         }
     }
@@ -1306,6 +1414,7 @@ private fun YouTubePlayerScreen(video: YoutubeVideo, onClose: () -> Unit) {
     var qualities by remember(video.id) { mutableStateOf<List<Int>>(emptyList()) }
     var comments by remember(video.id) { mutableStateOf(YouTubeCommentsState()) }
     var download by remember(video.id) { mutableStateOf<YouTubeDownloadUi>(YouTubeDownloadUi.Idle) }
+    var showQualityDialog by remember(video.id) { mutableStateOf(false) }
 
     val exoPlayer = remember(video.id) {
         ExoPlayer.Builder(context).build().apply {
@@ -1500,6 +1609,58 @@ private fun YouTubePlayerScreen(video: YoutubeVideo, onClose: () -> Unit) {
                 }
                 is YouTubePlaybackUi.Ready -> Unit
             }
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OverlayCircleButton(
+                    onClick = onDownloadClick,
+                    enabled = status is YouTubePlaybackUi.Ready &&
+                        resolved != null && download !is YouTubeDownloadUi.Running,
+                ) {
+                    if (download is YouTubeDownloadUi.Running) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            color = ColorAccent,
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.Download,
+                            contentDescription = "Unduh video",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                if (qualities.isNotEmpty()) {
+                    OverlayCircleButton(
+                        onClick = { showQualityDialog = true },
+                        enabled = status is YouTubePlaybackUi.Ready,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Settings,
+                            contentDescription = "Kualitas video",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+        }
+        if (showQualityDialog) {
+            QualityDialog(
+                qualities = qualities,
+                selectedHeight = selectedHeight,
+                onSelect = { height ->
+                    showQualityDialog = false
+                    onSelectQuality(height)
+                },
+                onDismiss = { showQualityDialog = false },
+            )
         }
         Column(
             modifier = Modifier
@@ -1527,9 +1688,20 @@ private fun YouTubePlayerScreen(video: YoutubeVideo, onClose: () -> Unit) {
                     fontWeight = FontWeight.Medium,
                 )
             }
-            val meta = listOf(video.views, video.published, video.duration)
-                .filter { it.isNotBlank() }
-                .joinToString(" • ")
+            val resolvedInfo = resolved
+            val metaParts = mutableListOf<String>()
+            if (video.views.isNotBlank()) {
+                metaParts.add(video.views)
+            } else if (resolvedInfo != null && resolvedInfo.viewCount > 0) {
+                metaParts.add("${formatCount(resolvedInfo.viewCount)} x ditonton")
+            }
+            if (video.published.isNotBlank()) metaParts.add(video.published)
+            if (video.duration.isNotBlank()) {
+                metaParts.add(video.duration)
+            } else if (resolvedInfo != null && resolvedInfo.durationSeconds > 0) {
+                metaParts.add(formatDuration(resolvedInfo.durationSeconds))
+            }
+            val meta = metaParts.joinToString(" • ")
             if (meta.isNotBlank()) {
                 Spacer(Modifier.height(4.dp))
                 Text(text = meta, color = ColorMuted, fontSize = 12.sp)
@@ -1546,38 +1718,6 @@ private fun YouTubePlayerScreen(video: YoutubeVideo, onClose: () -> Unit) {
                 StatChip(
                     icon = Icons.Default.ThumbDown,
                     text = "Dislike disembunyikan YouTube",
-                    modifier = Modifier.weight(1f),
-                )
-            }
-
-            Spacer(Modifier.height(12.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FlatButton(
-                    text = if (download is YouTubeDownloadUi.Running) "Mengunduh..." else "Unduh video",
-                    primary = true,
-                    enabled = status is YouTubePlaybackUi.Ready &&
-                        resolved != null && download !is YouTubeDownloadUi.Running,
-                    icon = Icons.Default.Download,
-                    onClick = onDownloadClick,
-                    modifier = Modifier.weight(1f),
-                )
-                FlatButton(
-                    text = "Buka di YouTube",
-                    primary = false,
-                    icon = Icons.Default.OpenInNew,
-                    onClick = {
-                        try {
-                            context.startActivity(
-                                Intent(
-                                    Intent.ACTION_VIEW,
-                                    Uri.parse("https://www.youtube.com/watch?v=${video.id}"),
-                                ),
-                            )
-                            onClose()
-                        } catch (_: Exception) {
-                            Toast.makeText(context, "Tidak dapat membuka YouTube", Toast.LENGTH_SHORT).show()
-                        }
-                    },
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -1619,27 +1759,10 @@ private fun YouTubePlayerScreen(video: YoutubeVideo, onClose: () -> Unit) {
                 is YouTubeDownloadUi.Idle -> Unit
             }
 
-            if (qualities.isNotEmpty()) {
-                Spacer(Modifier.height(14.dp))
-                Text("Resolusi", color = ColorMuted, fontSize = 12.sp)
-                Spacer(Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    CategoryChip(
-                        label = "Otomatis",
-                        selected = selectedHeight == null,
-                        onClick = { onSelectQuality(null) },
-                    )
-                    qualities.forEach { height ->
-                        CategoryChip(
-                            label = "${height}p",
-                            selected = selectedHeight == height,
-                            onClick = { onSelectQuality(height) },
-                        )
-                    }
-                }
+            val description = resolvedInfo?.description.orEmpty()
+            if (description.isNotBlank()) {
+                Spacer(Modifier.height(12.dp))
+                DescriptionPanel(description)
             }
 
             Spacer(Modifier.height(16.dp))
@@ -1722,6 +1845,237 @@ private fun YouTubePlayerScreen(video: YoutubeVideo, onClose: () -> Unit) {
 }
 
 @Composable
+private fun DescriptionPanel(description: String) {
+    var expanded by remember(description) { mutableStateOf(false) }
+    val expandable = description.length > 140
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(ColorSurface, RoundedCornerShape(8.dp))
+            .then(if (expandable) Modifier.clickable { expanded = !expanded } else Modifier)
+            .padding(12.dp),
+    ) {
+        Text(
+            text = description,
+            color = ColorTextPrimary,
+            fontSize = 12.sp,
+            lineHeight = 18.sp,
+            maxLines = if (expanded) Int.MAX_VALUE else 3,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (expandable) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = if (expanded) "Sembunyikan" else "Selengkapnya",
+                color = ColorMuted,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+    }
+}
+
+@Composable
+private fun OverlayCircleButton(
+    onClick: () -> Unit,
+    enabled: Boolean,
+    content: @Composable () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(38.dp)
+            .clip(CircleShape)
+            .background(Color(0x99000000))
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun QualityDialog(
+    qualities: List<Int>,
+    selectedHeight: Int?,
+    onSelect: (Int?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(ColorSurface, RoundedCornerShape(12.dp))
+                .padding(vertical = 8.dp),
+        ) {
+            Text(
+                text = "Kualitas video",
+                color = ColorTextPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+            QualityOptionRow(
+                label = "Otomatis",
+                selected = selectedHeight == null,
+                onClick = { onSelect(null) },
+            )
+            qualities.forEach { height ->
+                QualityOptionRow(
+                    label = "${height}p",
+                    selected = selectedHeight == height,
+                    onClick = { onSelect(height) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QualityOptionRow(label: String, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            color = if (selected) ColorAccent else ColorTextPrimary,
+            fontSize = 14.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            modifier = Modifier.weight(1f),
+        )
+        if (selected) {
+            Icon(
+                imageVector = Icons.Default.Check,
+                contentDescription = "Dipilih",
+                tint = ColorAccent,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun YouTubePlaylistScreen(playlist: YoutubePlaylist, onClose: () -> Unit) {
+    var attempt by remember(playlist.url) { mutableIntStateOf(0) }
+    var loading by remember(playlist.url) { mutableStateOf(true) }
+    var error by remember(playlist.url) { mutableStateOf<String?>(null) }
+    var entries by remember(playlist.url) { mutableStateOf<List<YouTubePlaylistEntry>>(emptyList()) }
+    var selected by remember(playlist.url) { mutableStateOf<YouTubePlaylistEntry?>(null) }
+
+    LaunchedEffect(playlist.url, attempt) {
+        loading = true
+        error = null
+        entries = emptyList()
+        try {
+            entries = withContext(Dispatchers.IO) { YouTubePlaylistLoader.load(playlist.url) }
+            if (entries.isEmpty()) error = "Playlist ini tidak berisi video yang dapat diputar."
+            loading = false
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            error = "Gagal memuat playlist. Periksa koneksi internet lalu coba lagi."
+            loading = false
+        }
+    }
+
+    val current = selected
+    if (current != null) {
+        YouTubePlayerScreen(
+            video = YoutubeVideo(
+                id = current.videoId,
+                title = current.title,
+                channel = playlist.channel,
+                views = "",
+                published = "",
+                duration = "",
+            ),
+            onClose = { selected = null },
+        )
+        return
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ColorBackground)
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+    ) {
+        PlayerTopBar(title = playlist.title, onClose = onClose)
+        if (playlist.channel.isNotBlank()) {
+            Text(
+                text = playlist.channel,
+                color = ColorMuted,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+        }
+        when {
+            loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("Memuat playlist...", color = ColorMuted, fontSize = 13.sp)
+            }
+            error != null -> Column(
+                modifier = Modifier.fillMaxSize().padding(32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text(
+                    text = error.orEmpty(),
+                    color = ColorMuted,
+                    fontSize = 13.sp,
+                    textAlign = TextAlign.Center,
+                    lineHeight = 18.sp,
+                )
+                Spacer(Modifier.height(12.dp))
+                FlatButton(
+                    text = "Coba lagi",
+                    primary = true,
+                    onClick = { attempt++ },
+                    modifier = Modifier.width(150.dp),
+                )
+            }
+            else -> LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 20.dp),
+            ) {
+                itemsIndexed(
+                    entries,
+                    key = { index, entry -> "${entry.videoId}_$index" },
+                ) { index, entry ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { selected = entry }
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = (index + 1).toString(),
+                            color = ColorMuted,
+                            fontSize = 12.sp,
+                            modifier = Modifier.width(28.dp),
+                        )
+                        Text(
+                            text = entry.title.ifBlank { "Video ${index + 1}" },
+                            color = ColorTextPrimary,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    HorizontalDivider(color = ColorDivider)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun StatChip(icon: ImageVector, text: String, modifier: Modifier = Modifier) {
     Row(
         modifier = modifier
@@ -1746,22 +2100,56 @@ private fun StatChip(icon: ImageVector, text: String, modifier: Modifier = Modif
     }
 }
 
+private val AvatarColors = listOf(
+    Color(0xFF5C6BC0),
+    Color(0xFF26A69A),
+    Color(0xFFEF5350),
+    Color(0xFFAB47BC),
+    Color(0xFF42A5F5),
+    Color(0xFFFF7043),
+    Color(0xFF66BB6A),
+    Color(0xFFEC407A),
+)
+
 @Composable
-private fun CommentRow(comment: YouTubeComment) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-        Box(
-            modifier = Modifier
-                .size(30.dp)
-                .background(ColorSurfaceVariant, RoundedCornerShape(15.dp)),
-            contentAlignment = Alignment.Center,
-        ) {
+private fun CommentAvatar(author: String, avatarUrl: String) {
+    var image by remember(avatarUrl) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(avatarUrl) {
+        if (avatarUrl.isNotBlank()) {
+            image = loadRemoteImage(avatarUrl)
+        }
+    }
+    val background = AvatarColors[(author.hashCode() and Int.MAX_VALUE) % AvatarColors.size]
+    Box(
+        modifier = Modifier
+            .size(32.dp)
+            .clip(CircleShape)
+            .background(background),
+        contentAlignment = Alignment.Center,
+    ) {
+        val bitmap = image
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
             Text(
-                text = comment.author.trim().take(1).uppercase().ifBlank { "?" },
-                color = ColorAccent,
+                text = commentInitial(author),
+                color = Color.White,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
             )
         }
+    }
+}
+
+@Composable
+private fun CommentRow(comment: YouTubeComment) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+        CommentAvatar(author = comment.author, avatarUrl = comment.avatarUrl)
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

@@ -13,6 +13,7 @@ internal data class YouTubeComment(
     val likeCount: Int,
     val pinned: Boolean,
     val published: String,
+    val avatarUrl: String,
 )
 
 internal data class YouTubeCommentsPage(
@@ -63,7 +64,14 @@ private fun CommentsInfoItem.toComment(): YouTubeComment? {
         likeCount = likeCount,
         pinned = isPinned,
         published = textualUploadDate.orEmpty().trim(),
+        avatarUrl = pickThumbnailUrl(uploaderAvatars.orEmpty()),
     )
+}
+
+internal fun commentInitial(author: String): String {
+    val cleaned = author.trim().trimStart('@').trim()
+    val first = cleaned.firstOrNull { it.isLetterOrDigit() }
+    return first?.uppercaseChar()?.toString() ?: "?"
 }
 
 internal object YouTubePlaylistLoader {

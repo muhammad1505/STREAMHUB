@@ -62,6 +62,9 @@ private object ThumbnailCache {
     }
 }
 
+internal suspend fun loadRemoteImage(url: String): ImageBitmap? =
+    withContext(Dispatchers.IO) { ThumbnailCache.load(url) }
+
 @Composable
 internal fun RemoteThumbnail(
     url: String,

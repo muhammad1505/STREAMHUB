@@ -97,6 +97,7 @@ internal fun youtubePlaybackErrorMessage(error: Throwable): String = when (error
 internal data class ResolvedYouTubePlayback(
     val title: String,
     val uploader: String,
+    val description: String,
     val durationSeconds: Long,
     val viewCount: Long,
     val likeCount: Long,
@@ -229,6 +230,7 @@ internal object YouTubeStreamResolver {
         return ResolvedYouTubePlayback(
             title = info.name.orEmpty(),
             uploader = info.uploaderName.orEmpty(),
+            description = cleanYouTubeDescription(info.description?.content().orEmpty()),
             durationSeconds = info.duration,
             viewCount = info.viewCount,
             likeCount = info.likeCount,
@@ -237,6 +239,28 @@ internal object YouTubeStreamResolver {
             audioStreams = audioStreams,
         )
     }
+}
+
+private val HtmlBreakPattern = Regex("<br\\s*/?>", RegexOption.IGNORE_CASE)
+private val HtmlTagPattern = Regex("<[^>]+>")
+private val ExtraBlankLinesPattern = Regex("\\n{3,}")
+
+internal fun cleanYouTubeDescription(raw: String): String {
+    val withBreaks = HtmlBreakPattern.replace(raw, "\n")
+    val noTags = HtmlTagPattern.replace(withBreaks, "")
+    val decoded = noTags
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace('\u00A0', ' ')
+    return decoded
+        .lines()
+        .joinToString("\n") { it.trimEnd() }
+        .replace(ExtraBlankLinesPattern, "\n\n")
+        .trim()
 }
 
 internal fun VideoStream.toTrackOption(): TrackOption = TrackOption(
