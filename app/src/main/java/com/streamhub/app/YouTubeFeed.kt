@@ -15,6 +15,7 @@ data class YoutubeVideo(
     val published: String,
     val duration: String,
     val durationSeconds: Long = -1L,
+    val channelAvatarUrl: String = "",
 ) {
     val thumbnailUrl: String
         get() = "https://i.ytimg.com/vi/$id/mqdefault.jpg"

@@ -16,6 +16,7 @@ import org.schabi.newpipe.extractor.exceptions.ExtractionException
 import java.io.IOException
 import java.net.URI
 import java.net.URLDecoder
+import java.util.Locale
 
 internal sealed interface YouTubeDownloadTarget {
     data class Video(val videoId: String) : YouTubeDownloadTarget
@@ -85,29 +86,187 @@ internal fun sanitizeFileName(input: String): String {
     return cleaned.take(80).ifBlank { "video_youtube" }
 }
 
-// Downloads the best muxed (audio + video) YouTube stream into
-// Downloads/STREAMHUB through MediaStore. Separate video-only streams are not
-// downloaded because the app cannot merge audio on the device without a muxer.
+internal sealed interface YouTubeDownloadChoice {
+    data class VideoWithAudio(val height: Int? = null) : YouTubeDownloadChoice
+    data class VideoOnly(val height: Int) : YouTubeDownloadChoice
+    data class AudioOnly(val itag: Int? = null) : YouTubeDownloadChoice
+}
+
+internal data class YouTubeDownloadOption(
+    val choice: YouTubeDownloadChoice,
+    val label: String,
+    val detail: String,
+)
+
+internal data class YouTubeDownloadStream(
+    val url: String,
+    val extension: String,
+    val mimeType: String,
+    val fileNameSuffix: String,
+)
+
+internal fun buildYouTubeDownloadOptions(resolved: ResolvedYouTubePlayback): List<YouTubeDownloadOption> {
+    val options = ArrayList<YouTubeDownloadOption>()
+    resolved.muxedStreams
+        .filter { it.content.orEmpty().isNotBlank() && it.height > 0 }
+        .map { it.height }
+        .distinct()
+        .sortedDescending()
+        .forEach { height ->
+            val stream = resolved.muxedStreams.firstOrNull {
+                it.height == height && it.content.orEmpty().isNotBlank()
+            }
+            val extension = videoExtensionFor(stream?.format?.mimeType.orEmpty())
+            options.add(
+                YouTubeDownloadOption(
+                    choice = YouTubeDownloadChoice.VideoWithAudio(height),
+                    label = "${height}p",
+                    detail = "Video + audio • ${extension.uppercase(Locale.US)}",
+                ),
+            )
+        }
+    resolved.videoOnlyStreams
+        .filter { it.content.orEmpty().isNotBlank() && it.height > 0 }
+        .map { it.height }
+        .distinct()
+        .sortedDescending()
+        .forEach { height ->
+            val stream = resolved.videoOnlyStreams.firstOrNull {
+                it.height == height && it.content.orEmpty().isNotBlank()
+            }
+            val extension = videoExtensionFor(stream?.format?.mimeType.orEmpty())
+            options.add(
+                YouTubeDownloadOption(
+                    choice = YouTubeDownloadChoice.VideoOnly(height),
+                    label = "${height}p",
+                    detail = "Video saja tanpa suara • ${extension.uppercase(Locale.US)}",
+                ),
+            )
+        }
+    resolved.audioStreams
+        .filter { it.content.orEmpty().isNotBlank() }
+        .distinctBy { it.itag }
+        .sortedByDescending { it.bitrate }
+        .take(8)
+        .forEach { stream ->
+            val kbps = stream.bitrate / 1000
+            val extension = audioExtensionFor(stream.format?.mimeType.orEmpty())
+            options.add(
+                YouTubeDownloadOption(
+                    choice = YouTubeDownloadChoice.AudioOnly(stream.itag),
+                    label = if (kbps > 0) "$kbps kbps" else "Audio",
+                    detail = "Audio saja • ${extension.uppercase(Locale.US)}",
+                ),
+            )
+        }
+    return options
+}
+
+internal fun resolveYouTubeDownloadStream(
+    resolved: ResolvedYouTubePlayback,
+    choice: YouTubeDownloadChoice,
+): YouTubeDownloadStream = when (choice) {
+    is YouTubeDownloadChoice.VideoWithAudio -> {
+        val selected = choice.height
+            ?.let { height -> selectYouTubeStreams(resolved, height).muxed }
+            ?: selectYouTubeStreams(resolved, null).muxed
+            ?: throw ExtractionException(
+                "Video ini tidak punya stream gabungan audio dan video untuk diunduh.",
+            )
+        val url = selected.content.orEmpty().trim()
+        if (url.isEmpty()) throw ExtractionException("URL stream YouTube kosong.")
+        val extension = videoExtensionFor(selected.format?.mimeType.orEmpty())
+        YouTubeDownloadStream(
+            url = url,
+            extension = extension,
+            mimeType = videoMimeType(extension),
+            fileNameSuffix = "",
+        )
+    }
+    is YouTubeDownloadChoice.VideoOnly -> {
+        val stream = resolved.videoOnlyStreams.firstOrNull {
+            it.height == choice.height && it.content.orEmpty().isNotBlank()
+        } ?: resolved.videoOnlyStreams
+            .filter { it.content.orEmpty().isNotBlank() }
+            .maxByOrNull { it.height }
+            ?: throw ExtractionException("Kualitas video ini tidak tersedia untuk diunduh.")
+        val url = stream.content.orEmpty().trim()
+        if (url.isEmpty()) throw ExtractionException("URL stream YouTube kosong.")
+        val extension = videoExtensionFor(stream.format?.mimeType.orEmpty())
+        YouTubeDownloadStream(
+            url = url,
+            extension = extension,
+            mimeType = videoMimeType(extension),
+            fileNameSuffix = "_${choice.height}p_tanpa_suara",
+        )
+    }
+    is YouTubeDownloadChoice.AudioOnly -> {
+        val stream = if (choice.itag != null) {
+            resolved.audioStreams.firstOrNull {
+                it.itag == choice.itag && it.content.orEmpty().isNotBlank()
+            }
+        } else {
+            resolved.audioStreams
+                .filter { it.content.orEmpty().isNotBlank() }
+                .maxByOrNull { it.bitrate }
+        } ?: throw ExtractionException("Audio untuk video ini tidak tersedia untuk diunduh.")
+        val url = stream.content.orEmpty().trim()
+        if (url.isEmpty()) throw ExtractionException("URL stream YouTube kosong.")
+        val extension = audioExtensionFor(stream.format?.mimeType.orEmpty())
+        val kbps = (stream.bitrate / 1000).coerceAtLeast(0)
+        val suffix = if (kbps > 0) "_audio_${kbps}kbps" else "_audio"
+        YouTubeDownloadStream(
+            url = url,
+            extension = extension,
+            mimeType = audioMimeType(extension),
+            fileNameSuffix = suffix,
+        )
+    }
+}
+
+private fun videoExtensionFor(mimeType: String): String {
+    val lower = mimeType.lowercase(Locale.US)
+    return when {
+        lower.contains("webm") -> "webm"
+        lower.contains("3gpp") -> "3gp"
+        else -> "mp4"
+    }
+}
+
+private fun audioExtensionFor(mimeType: String): String {
+    val lower = mimeType.lowercase(Locale.US)
+    return if (lower.contains("webm")) "webm" else "m4a"
+}
+
+private fun videoMimeType(extension: String): String = when (extension) {
+    "webm" -> "video/webm"
+    "3gp" -> "video/3gpp"
+    else -> "video/mp4"
+}
+
+private fun audioMimeType(extension: String): String =
+    if (extension == "webm") "audio/webm" else "audio/mp4"
+
+// Downloads the selected YouTube stream into Downloads/STREAMHUB through
+// MediaStore. Video-only and audio-only choices are saved as separate files;
+// the app cannot merge them on the device without a muxer.
 @UnstableApi
 internal suspend fun downloadYouTubeVideo(
     context: Context,
     videoId: String,
     fallbackTitle: String,
     preferredHeight: Int? = null,
+    choice: YouTubeDownloadChoice = YouTubeDownloadChoice.VideoWithAudio(preferredHeight),
     onProgress: (Int) -> Unit = {},
 ): String = withContext(Dispatchers.IO) {
     val resolved = YouTubeStreamResolver.resolve(videoId)
-    val muxed = selectYouTubeStreams(resolved, preferredHeight).muxed
-        ?: selectYouTubeStreams(resolved, null).muxed
-        ?: throw ExtractionException("Video ini tidak punya stream gabungan audio dan video untuk diunduh.")
-    val streamUrl = muxed.content.orEmpty().trim()
-    if (streamUrl.isEmpty()) throw ExtractionException("URL stream YouTube kosong.")
+    val target = resolveYouTubeDownloadStream(resolved, choice)
+    val streamUrl = target.url
 
     val title = resolved.title.ifBlank { fallbackTitle }.ifBlank { "video_$videoId" }
-    val webm = muxed.format?.mimeType == "video/webm"
-    val extension = if (webm) "webm" else "mp4"
-    val mimeType = if (webm) "video/webm" else "video/mp4"
-    val fileName = "${sanitizeFileName(title)}_$videoId.$extension"
+    val fileName =
+        "${sanitizeFileName(title)}_$videoId${target.fileNameSuffix}.${target.extension}"
+    val mimeType = target.mimeType
 
     val resolver = context.applicationContext.contentResolver
     val values = ContentValues().apply {

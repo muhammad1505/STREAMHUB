@@ -262,4 +262,97 @@ class YouTubeExtrasTest {
             """{"playabilityStatus":{"status":"UNPLAYABLE","reason":"This video is not available"}}""",
         )
     }
+
+    @Test
+    fun downloadOptionsListVideoAudioAndAudioStreams() {
+        val json = """
+            {
+              "playabilityStatus": {"status": "OK"},
+              "videoDetails": {
+                "title": "Lagu Uji",
+                "author": "Channel Uji",
+                "lengthSeconds": "60"
+              },
+              "streamingData": {
+                "formats": [
+                  {
+                    "itag": 18,
+                    "url": "https://example.test/muxed360",
+                    "mimeType": "video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"",
+                    "bitrate": 600000,
+                    "width": 640,
+                    "height": 360,
+                    "qualityLabel": "360p",
+                    "contentLength": "500"
+                  }
+                ],
+                "adaptiveFormats": [
+                  {
+                    "itag": 137,
+                    "url": "https://example.test/video1080",
+                    "mimeType": "video/mp4; codecs=\"avc1.640028\"",
+                    "bitrate": 2500000,
+                    "width": 1920,
+                    "height": 1080,
+                    "qualityLabel": "1080p",
+                    "contentLength": "900"
+                  },
+                  {
+                    "itag": 140,
+                    "url": "https://example.test/audio128",
+                    "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+                    "bitrate": 128000,
+                    "quality": "medium"
+                  },
+                  {
+                    "itag": 251,
+                    "url": "https://example.test/audio160",
+                    "mimeType": "audio/webm; codecs=\"opus\"",
+                    "bitrate": 160000,
+                    "quality": "medium"
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val resolved = parseIosProducerPlayerResponse(json)
+        val options = buildYouTubeDownloadOptions(resolved)
+
+        assertEquals(
+            listOf(
+                YouTubeDownloadChoice.VideoWithAudio(360),
+                YouTubeDownloadChoice.VideoOnly(1080),
+                YouTubeDownloadChoice.AudioOnly(251),
+                YouTubeDownloadChoice.AudioOnly(140),
+            ),
+            options.map { it.choice },
+        )
+        assertEquals("Video + audio • MP4", options.first().detail)
+        assertTrue(options.any { it.label == "1080p" && it.detail.contains("tanpa suara") })
+        assertTrue(options.any { it.label == "160 kbps" && it.detail == "Audio saja • WEBM" })
+
+        val muxed = resolveYouTubeDownloadStream(
+            resolved,
+            YouTubeDownloadChoice.VideoWithAudio(360),
+        )
+        assertEquals("https://example.test/muxed360", muxed.url)
+        assertEquals("mp4", muxed.extension)
+        assertEquals("video/mp4", muxed.mimeType)
+
+        val videoOnly = resolveYouTubeDownloadStream(
+            resolved,
+            YouTubeDownloadChoice.VideoOnly(1080),
+        )
+        assertEquals("https://example.test/video1080", videoOnly.url)
+        assertEquals("_1080p_tanpa_suara", videoOnly.fileNameSuffix)
+
+        val audio = resolveYouTubeDownloadStream(
+            resolved,
+            YouTubeDownloadChoice.AudioOnly(251),
+        )
+        assertEquals("https://example.test/audio160", audio.url)
+        assertEquals("webm", audio.extension)
+        assertEquals("_audio_160kbps", audio.fileNameSuffix)
+    }
 }

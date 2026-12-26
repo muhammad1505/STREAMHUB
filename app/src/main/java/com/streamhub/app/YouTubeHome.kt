@@ -24,6 +24,7 @@ internal data class YoutubeHomeFeed(
     val videos: List<YoutubeVideo> = emptyList(),
     val albums: List<YoutubePlaylist> = emptyList(),
     val mixes: List<YoutubePlaylist> = emptyList(),
+    val playlists: List<YoutubePlaylist> = emptyList(),
 )
 
 internal object YouTubeHomeLoader {
@@ -65,8 +66,12 @@ internal object YouTubeHomeLoader {
             YouTubeStreamResolver.ensureInitialized()
             coroutineScope {
                 val videos = async { searchVideos(query, MAX_VIDEOS) }
+                val playlists = async { safePlaylists(query, mixOnly = false) }
                 if (!withShelves) {
-                    YoutubeHomeFeed(videos = videos.await())
+                    YoutubeHomeFeed(
+                        videos = videos.await(),
+                        playlists = playlists.await(),
+                    )
                 } else {
                     val albums = async { safePlaylists(ALBUM_QUERY, mixOnly = false) }
                     val mixes = async { safePlaylists(MIX_QUERY, mixOnly = true) }
@@ -74,6 +79,7 @@ internal object YouTubeHomeLoader {
                         videos = videos.await(),
                         albums = albums.await(),
                         mixes = mixes.await(),
+                        playlists = playlists.await(),
                     )
                 }
             }
@@ -167,6 +173,7 @@ internal fun StreamInfoItem.toYoutubeVideo(): YoutubeVideo? {
         published = localizeUploadDate(textualUploadDate.orEmpty()),
         duration = if (seconds > 0) formatDuration(seconds) else "",
         durationSeconds = seconds,
+        channelAvatarUrl = pickChannelAvatarUrl(uploaderAvatars.orEmpty()),
     )
 }
 
@@ -189,6 +196,16 @@ internal fun pickThumbnailUrl(images: List<Image>): String =
         .maxByOrNull { if (it.width > 0) it.width else it.height }
         ?.url
         .orEmpty()
+
+internal fun pickChannelAvatarUrl(images: List<Image>): String {
+    val valid = images.filter { it.url.isNotBlank() }
+    if (valid.isEmpty()) return ""
+    return valid
+        .filter { it.width >= 64 || it.height >= 64 }
+        .minByOrNull { if (it.width > 0) it.width else it.height }
+        ?.url
+        ?: valid.maxByOrNull { if (it.width > 0) it.width else it.height }?.url.orEmpty()
+}
 
 internal fun formatDuration(seconds: Long): String {
     if (seconds < 0) return ""

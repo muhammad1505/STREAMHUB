@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
 import android.view.LayoutInflater
+import android.view.View
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -173,7 +174,11 @@ fun StreamHubApp() {
                 YouTubeHomeLoader.load(feedQuery, showHomeShelves)
             }
             feed = result
-            if (result.videos.isEmpty() && result.albums.isEmpty() && result.mixes.isEmpty()) {
+            if (result.videos.isEmpty() &&
+                result.albums.isEmpty() &&
+                result.mixes.isEmpty() &&
+                result.playlists.isEmpty()
+            ) {
                 feedError = "Tidak ada video yang ditemukan."
             }
             feedLoading = false
@@ -551,19 +556,11 @@ private fun HomeScreen(
                             }
                             SectionHeader(title)
                         }
-                        items(feed.videos, key = { it.id }) { video ->
-                            VideoCard(
-                                video = video,
-                                onClick = { onOpenVideo(video) },
-                                downloading = downloadingVideoId == video.id,
-                                onDownload = { onDownloadVideo(video) },
-                            )
-                        }
-                        if (feed.albums.isNotEmpty()) {
-                            item { SectionHeader("Album") }
+                        if (submittedQuery.isNotBlank() && feed.playlists.isNotEmpty()) {
+                            item { SectionHeader("Playlist") }
                             item {
                                 PlaylistShelf(
-                                    playlists = feed.albums,
+                                    playlists = feed.playlists,
                                     onOpenPlaylist = onOpenPlaylist,
                                 )
                             }
@@ -576,6 +573,37 @@ private fun HomeScreen(
                                     onOpenPlaylist = onOpenPlaylist,
                                 )
                             }
+                        }
+                        if (feed.albums.isNotEmpty()) {
+                            item { SectionHeader("Album") }
+                            item {
+                                PlaylistShelf(
+                                    playlists = feed.albums,
+                                    onOpenPlaylist = onOpenPlaylist,
+                                )
+                            }
+                        }
+                        if (submittedQuery.isBlank() && feed.playlists.isNotEmpty()) {
+                            item { SectionHeader("Playlist") }
+                            item {
+                                PlaylistShelf(
+                                    playlists = feed.playlists,
+                                    onOpenPlaylist = onOpenPlaylist,
+                                )
+                            }
+                        }
+                        val hasPlaylistSections = feed.playlists.isNotEmpty() ||
+                            feed.mixes.isNotEmpty() || feed.albums.isNotEmpty()
+                        if (feed.videos.isNotEmpty() && hasPlaylistSections) {
+                            item { SectionHeader("Video") }
+                        }
+                        items(feed.videos, key = { it.id }) { video ->
+                            VideoCard(
+                                video = video,
+                                onClick = { onOpenVideo(video) },
+                                downloading = downloadingVideoId == video.id,
+                                onDownload = { onDownloadVideo(video) },
+                            )
                         }
                     }
                 }
@@ -746,6 +774,40 @@ private fun PlaylistCard(playlist: YoutubePlaylist, onClick: () -> Unit) {
 }
 
 @Composable
+private fun ChannelAvatar(channel: String, avatarUrl: String) {
+    var image by remember(avatarUrl) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(avatarUrl) {
+        if (avatarUrl.isNotBlank() && image == null) {
+            image = loadRemoteImage(avatarUrl)
+        }
+    }
+    Box(
+        modifier = Modifier
+            .size(34.dp)
+            .clip(CircleShape)
+            .background(ColorSurfaceVariant),
+        contentAlignment = Alignment.Center,
+    ) {
+        val loaded = image
+        if (loaded != null) {
+            Image(
+                bitmap = loaded,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Text(
+                text = channel.trim().take(1).uppercase().ifBlank { "?" },
+                color = ColorAccent,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+    }
+}
+
+@Composable
 private fun VideoCard(
     video: YoutubeVideo,
     onClick: () -> Unit,
@@ -805,19 +867,7 @@ private fun VideoCard(
             }
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .background(ColorSurfaceVariant, RoundedCornerShape(17.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = video.channel.trim().take(1).uppercase().ifBlank { "?" },
-                    color = ColorAccent,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
+            ChannelAvatar(channel = video.channel, avatarUrl = video.channelAvatarUrl)
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(
@@ -1379,7 +1429,13 @@ private fun DirectMediaScreen(request: PlaybackRequest, onClose: () -> Unit) {
 
 @UnstableApi
 private fun createPlayerView(context: Context): PlayerView =
-    LayoutInflater.from(context).inflate(R.layout.view_media_player, null) as PlayerView
+    (LayoutInflater.from(context).inflate(R.layout.view_media_player, null) as PlayerView).apply {
+        hideBuiltInSettings(this)
+    }
+
+private fun hideBuiltInSettings(view: PlayerView) {
+    view.findViewById<View>(androidx.media3.ui.R.id.exo_settings)?.visibility = View.GONE
+}
 
 @UnstableApi
 @Composable
@@ -1402,7 +1458,10 @@ private fun DirectMediaPane(request: PlaybackRequest) {
     }
     AndroidView(
         factory = { ctx -> createPlayerView(ctx).apply { player = exoPlayer } },
-        update = { view -> if (view.player !== exoPlayer) view.player = exoPlayer },
+        update = { view ->
+            if (view.player !== exoPlayer) view.player = exoPlayer
+            hideBuiltInSettings(view)
+        },
         modifier = Modifier.fillMaxSize(),
     )
 }
@@ -1447,6 +1506,7 @@ private fun YouTubePlayerScreen(video: YoutubeVideo, onClose: () -> Unit) {
     var sleepTimerMinutes by remember(video.id) { mutableStateOf<Int?>(null) }
     var controlsLocked by remember(video.id) { mutableStateOf(false) }
     var menuPage by remember(video.id) { mutableStateOf<PlayerMenuPage?>(null) }
+    var showDownloadSheet by remember(video.id) { mutableStateOf(false) }
     var comments by remember(video.id) { mutableStateOf(YouTubeCommentsState()) }
     var download by remember(video.id) { mutableStateOf<YouTubeDownloadUi>(YouTubeDownloadUi.Idle) }
 
@@ -1486,6 +1546,7 @@ private fun YouTubePlayerScreen(video: YoutubeVideo, onClose: () -> Unit) {
         selectedSubtitle = null
         qualities = emptyList()
         download = YouTubeDownloadUi.Idle
+        showDownloadSheet = false
         try {
             val playback = withContext(Dispatchers.IO) {
                 val resolvedPlayback = YouTubeStreamResolver.resolve(video.id)
@@ -1568,7 +1629,7 @@ private fun YouTubePlayerScreen(video: YoutubeVideo, onClose: () -> Unit) {
         }
     }
 
-    val onDownloadClick: () -> Unit = {
+    val startDownload: (YouTubeDownloadChoice) -> Unit = { choice ->
         if (download !is YouTubeDownloadUi.Running) {
             download = YouTubeDownloadUi.Running(null)
             scope.launch {
@@ -1577,7 +1638,7 @@ private fun YouTubePlayerScreen(video: YoutubeVideo, onClose: () -> Unit) {
                         context = context,
                         videoId = video.id,
                         fallbackTitle = video.title,
-                        preferredHeight = selectedHeight,
+                        choice = choice,
                     ) { percent ->
                         scope.launch {
                             if (download is YouTubeDownloadUi.Running) {
@@ -1647,6 +1708,7 @@ private fun YouTubePlayerScreen(video: YoutubeVideo, onClose: () -> Unit) {
                 update = { view ->
                     if (view.player !== exoPlayer) view.player = exoPlayer
                     view.useController = !controlsLocked
+                    hideBuiltInSettings(view)
                 },
                 modifier = Modifier.fillMaxSize(),
             )
@@ -1688,7 +1750,7 @@ private fun YouTubePlayerScreen(video: YoutubeVideo, onClose: () -> Unit) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     OverlayCircleButton(
-                        onClick = onDownloadClick,
+                        onClick = { showDownloadSheet = true },
                         enabled = status is YouTubePlaybackUi.Ready &&
                             resolved != null && download !is YouTubeDownloadUi.Running,
                     ) {
@@ -1787,6 +1849,17 @@ private fun YouTubePlayerScreen(video: YoutubeVideo, onClose: () -> Unit) {
                     controlsLocked = true
                     menuPage = null
                 },
+            )
+        }
+        val downloadResolved = resolved
+        if (showDownloadSheet && downloadResolved != null) {
+            DownloadOptionsSheet(
+                options = buildYouTubeDownloadOptions(downloadResolved),
+                onSelect = { choice ->
+                    showDownloadSheet = false
+                    startDownload(choice)
+                },
+                onDismiss = { showDownloadSheet = false },
             )
         }
         Column(
@@ -2017,6 +2090,117 @@ private fun OverlayCircleButton(
         contentAlignment = Alignment.Center,
     ) {
         content()
+    }
+}
+
+@Composable
+private fun DownloadOptionsSheet(
+    options: List<YouTubeDownloadOption>,
+    onSelect: (YouTubeDownloadChoice) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0x99000000))
+                .clickable(onClick = onDismiss),
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        ColorSurface,
+                        RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+                    )
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    )
+                    .navigationBarsPadding()
+                    .padding(vertical = 8.dp),
+            ) {
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(36.dp)
+                            .height(4.dp)
+                            .background(ColorDivider, RoundedCornerShape(2.dp)),
+                    )
+                }
+                Text(
+                    text = "Unduh video",
+                    color = ColorTextPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                )
+                if (options.isEmpty()) {
+                    Text(
+                        text = "Tidak ada pilihan unduhan untuk video ini.",
+                        color = ColorMuted,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 420.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        options.forEach { option ->
+                            val icon = when (option.choice) {
+                                is YouTubeDownloadChoice.VideoWithAudio -> Icons.Default.Download
+                                is YouTubeDownloadChoice.VideoOnly -> Icons.Default.PlayArrow
+                                is YouTubeDownloadChoice.AudioOnly -> Icons.Default.LibraryMusic
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelect(option.choice) }
+                                    .padding(horizontal = 20.dp, vertical = 13.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = null,
+                                    tint = ColorTextPrimary,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                                Spacer(Modifier.width(14.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = option.label,
+                                        color = ColorTextPrimary,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = option.detail,
+                                        color = ColorMuted,
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+        }
     }
 }
 
