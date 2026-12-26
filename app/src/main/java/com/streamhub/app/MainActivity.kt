@@ -1359,7 +1359,7 @@ private fun DirectMediaPane(request: PlaybackRequest) {
     val mediaUri: Uri = when (request) {
         is PlaybackRequest.Local -> request.uri
         is PlaybackRequest.Direct -> Uri.parse(request.url)
-        is PlaybackRequest.YouTube -> return
+        is PlaybackRequest.YouTube, is PlaybackRequest.YouTubePlaylist -> return
     }
     val exoPlayer = remember(request) {
         ExoPlayer.Builder(context).build().apply {
