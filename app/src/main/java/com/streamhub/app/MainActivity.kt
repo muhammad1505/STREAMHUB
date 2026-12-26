@@ -1657,6 +1657,7 @@ private fun YouTubePlayerScreen(video: YoutubeVideo, onClose: () -> Unit) {
                 fontWeight = FontWeight.SemiBold,
             )
             Spacer(Modifier.height(8.dp))
+            val commentsError = comments.error
             when {
                 comments.loading -> Text(
                     text = "Memuat komentar...",
@@ -1668,9 +1669,9 @@ private fun YouTubePlayerScreen(video: YoutubeVideo, onClose: () -> Unit) {
                     color = ColorMuted,
                     fontSize = 13.sp,
                 )
-                comments.error != null && comments.comments.isEmpty() -> Column {
+                commentsError != null && comments.comments.isEmpty() -> Column {
                     Text(
-                        text = comments.error,
+                        text = commentsError,
                         color = ColorMuted,
                         fontSize = 13.sp,
                     )
