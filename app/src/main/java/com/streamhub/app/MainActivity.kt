@@ -16,6 +16,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -37,6 +38,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.*
@@ -71,6 +73,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.Page
@@ -92,6 +95,27 @@ private val FeedCategories = listOf(
     FeedCategory("Komedi", "video lucu indonesia", Icons.Default.Mood),
     FeedCategory("Edukasi", "edukasi indonesia", Icons.Default.School),
 )
+
+private enum class PlayerMenuPage { Menu, Quality, Speed, Subtitles, SleepTimer }
+
+private val PlaybackSpeedOptions = listOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
+private val SleepTimerOptions = listOf(5, 10, 15, 30, 60)
+
+internal fun formatPlaybackSpeed(speed: Float): String {
+    val rounded = kotlin.math.round(speed * 100f) / 100f
+    val text = if (rounded % 1f == 0f) {
+        rounded.toInt().toString()
+    } else {
+        rounded.toString().replace('.', ',')
+    }
+    return "${text}x"
+}
+
+internal fun qualitySummaryLabel(height: Int?, qualities: List<Int>): String {
+    if (height != null) return "${height}p"
+    val best = qualities.firstOrNull()
+    return if (best != null) "Otomatis (${best}p)" else "Otomatis"
+}
 
 private sealed interface PlaybackRequest {
     data class Local(val uri: Uri) : PlaybackRequest
@@ -134,15 +158,20 @@ fun StreamHubApp() {
     var feed by remember { mutableStateOf(YoutubeHomeFeed()) }
     var feedLoading by remember { mutableStateOf(true) }
     var feedError by remember { mutableStateOf<String?>(null) }
+    val isDefaultHome = submittedQuery.isBlank() && categoryIndex == 0
     val showHomeShelves = submittedQuery.isBlank() &&
         (categoryIndex == 0 || FeedCategories[categoryIndex].label == "Musik")
 
-    LaunchedEffect(feedQuery, showHomeShelves, feedReload) {
+    LaunchedEffect(feedQuery, showHomeShelves, isDefaultHome, feedReload) {
         feedLoading = true
         feedError = null
         feed = YoutubeHomeFeed()
         try {
-            val result = YouTubeHomeLoader.load(feedQuery, showHomeShelves)
+            val result = if (isDefaultHome) {
+                YouTubeHomeLoader.loadRecommendations()
+            } else {
+                YouTubeHomeLoader.load(feedQuery, showHomeShelves)
+            }
             feed = result
             if (result.videos.isEmpty() && result.albums.isEmpty() && result.mixes.isEmpty()) {
                 feedError = "Tidak ada video yang ditemukan."
@@ -1412,9 +1441,14 @@ private fun YouTubePlayerScreen(video: YoutubeVideo, onClose: () -> Unit) {
     var resolved by remember(video.id) { mutableStateOf<ResolvedYouTubePlayback?>(null) }
     var selectedHeight by remember(video.id) { mutableStateOf<Int?>(null) }
     var qualities by remember(video.id) { mutableStateOf<List<Int>>(emptyList()) }
+    var selectedSubtitle by remember(video.id) { mutableStateOf<YouTubeSubtitle?>(null) }
+    var playbackSpeed by remember(video.id) { mutableStateOf(1f) }
+    var loopVideo by remember(video.id) { mutableStateOf(false) }
+    var sleepTimerMinutes by remember(video.id) { mutableStateOf<Int?>(null) }
+    var controlsLocked by remember(video.id) { mutableStateOf(false) }
+    var menuPage by remember(video.id) { mutableStateOf<PlayerMenuPage?>(null) }
     var comments by remember(video.id) { mutableStateOf(YouTubeCommentsState()) }
     var download by remember(video.id) { mutableStateOf<YouTubeDownloadUi>(YouTubeDownloadUi.Idle) }
-    var showQualityDialog by remember(video.id) { mutableStateOf(false) }
 
     val exoPlayer = remember(video.id) {
         ExoPlayer.Builder(context).build().apply {
@@ -1429,12 +1463,27 @@ private fun YouTubePlayerScreen(video: YoutubeVideo, onClose: () -> Unit) {
         onDispose { exoPlayer.release() }
     }
 
+    LaunchedEffect(playbackSpeed) {
+        exoPlayer.setPlaybackSpeed(playbackSpeed)
+    }
+    LaunchedEffect(loopVideo) {
+        exoPlayer.repeatMode = if (loopVideo) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+    }
+    LaunchedEffect(sleepTimerMinutes) {
+        val minutes = sleepTimerMinutes ?: return@LaunchedEffect
+        delay(minutes * 60_000L)
+        exoPlayer.pause()
+        sleepTimerMinutes = null
+        Toast.makeText(context, "Timer tidur selesai", Toast.LENGTH_SHORT).show()
+    }
+
     LaunchedEffect(video.id, attempt) {
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
         resolved = null
         status = YouTubePlaybackUi.Loading
         selectedHeight = null
+        selectedSubtitle = null
         qualities = emptyList()
         download = YouTubeDownloadUi.Idle
         try {
@@ -1476,15 +1525,12 @@ private fun YouTubePlayerScreen(video: YoutubeVideo, onClose: () -> Unit) {
         }
     }
 
-    val onSelectQuality: (Int?) -> Unit = { height ->
-        val currentResolved = resolved
-        if (height != selectedHeight && currentResolved != null && status is YouTubePlaybackUi.Ready) {
-            val previous = selectedHeight
-            selectedHeight = height
+    val switchSource: (ResolvedYouTubePlayback, Int?, YouTubeSubtitle?, () -> Unit) -> Unit =
+        { currentResolved, height, subtitle, onError ->
             scope.launch {
                 try {
                     val source = withContext(Dispatchers.IO) {
-                        YouTubePlaybackBuilder.buildMediaSource(currentResolved, height)
+                        YouTubePlaybackBuilder.buildMediaSource(currentResolved, height, subtitle)
                     }
                     val position = exoPlayer.currentPosition
                     val wasPlaying = exoPlayer.playWhenReady
@@ -1494,10 +1540,31 @@ private fun YouTubePlayerScreen(video: YoutubeVideo, onClose: () -> Unit) {
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
-                    selectedHeight = previous
+                    onError()
                     Toast.makeText(context, youtubePlaybackErrorMessage(error), Toast.LENGTH_SHORT).show()
                 }
             }
+        }
+
+    val onSelectQuality: (Int?) -> Unit = { height ->
+        val currentResolved = resolved
+        if (height != selectedHeight && currentResolved != null && status is YouTubePlaybackUi.Ready) {
+            val previous = selectedHeight
+            val subtitle = selectedSubtitle
+            selectedHeight = height
+            switchSource(currentResolved, height, subtitle) { selectedHeight = previous }
+        }
+    }
+
+    val onSelectSubtitle: (YouTubeSubtitle?) -> Unit = { subtitle ->
+        val currentResolved = resolved
+        if (subtitle?.url != selectedSubtitle?.url &&
+            currentResolved != null && status is YouTubePlaybackUi.Ready
+        ) {
+            val previous = selectedSubtitle
+            val height = selectedHeight
+            selectedSubtitle = subtitle
+            switchSource(currentResolved, height, subtitle) { selectedSubtitle = previous }
         }
     }
 
@@ -1577,7 +1644,10 @@ private fun YouTubePlayerScreen(video: YoutubeVideo, onClose: () -> Unit) {
         ) {
             AndroidView(
                 factory = { ctx -> createPlayerView(ctx).apply { player = exoPlayer } },
-                update = { view -> if (view.player !== exoPlayer) view.player = exoPlayer },
+                update = { view ->
+                    if (view.player !== exoPlayer) view.player = exoPlayer
+                    view.useController = !controlsLocked
+                },
                 modifier = Modifier.fillMaxSize(),
             )
             when (val current = status) {
@@ -1609,57 +1679,114 @@ private fun YouTubePlayerScreen(video: YoutubeVideo, onClose: () -> Unit) {
                 }
                 is YouTubePlaybackUi.Ready -> Unit
             }
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OverlayCircleButton(
-                    onClick = onDownloadClick,
-                    enabled = status is YouTubePlaybackUi.Ready &&
-                        resolved != null && download !is YouTubeDownloadUi.Running,
+            if (!controlsLocked) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (download is YouTubeDownloadUi.Running) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            color = ColorAccent,
-                            strokeWidth = 2.dp,
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.Download,
-                            contentDescription = "Unduh video",
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
-                if (qualities.isNotEmpty()) {
                     OverlayCircleButton(
-                        onClick = { showQualityDialog = true },
+                        onClick = onDownloadClick,
+                        enabled = status is YouTubePlaybackUi.Ready &&
+                            resolved != null && download !is YouTubeDownloadUi.Running,
+                    ) {
+                        if (download is YouTubeDownloadUi.Running) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                color = ColorAccent,
+                                strokeWidth = 2.dp,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Download,
+                                contentDescription = "Unduh video",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                    OverlayCircleButton(
+                        onClick = { menuPage = PlayerMenuPage.Menu },
                         enabled = status is YouTubePlaybackUi.Ready,
                     ) {
                         Icon(
                             imageVector = Icons.Default.Settings,
-                            contentDescription = "Kualitas video",
+                            contentDescription = "Menu pemutar",
                             tint = Color.White,
                             modifier = Modifier.size(20.dp),
                         )
                     }
                 }
             }
+            if (controlsLocked) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0x33000000))
+                        .clickable { controlsLocked = false },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = "Buka kunci layar",
+                            tint = Color.White,
+                            modifier = Modifier.size(26.dp),
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Ketuk untuk membuka kunci",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
+            }
         }
-        if (showQualityDialog) {
-            QualityDialog(
+        val availableSubtitles = resolved?.subtitles.orEmpty()
+        val qualitySummary = qualitySummaryLabel(selectedHeight, qualities)
+        val subtitleSummary = selectedSubtitle?.label
+            ?: if (availableSubtitles.isEmpty()) "Tidak tersedia" else "Nonaktif"
+        val sleepSummary = sleepTimerMinutes?.let { "$it menit" } ?: "Nonaktif"
+        menuPage?.let { page ->
+            PlayerMenuSheet(
+                page = page,
+                onPageChange = { menuPage = it },
+                onDismiss = { menuPage = null },
+                qualitySummary = qualitySummary,
                 qualities = qualities,
                 selectedHeight = selectedHeight,
-                onSelect = { height ->
-                    showQualityDialog = false
+                onSelectQuality = { height ->
+                    menuPage = null
                     onSelectQuality(height)
                 },
-                onDismiss = { showQualityDialog = false },
+                speedSummary = formatPlaybackSpeed(playbackSpeed),
+                playbackSpeed = playbackSpeed,
+                onSelectSpeed = { speed ->
+                    playbackSpeed = speed
+                    menuPage = null
+                },
+                subtitleSummary = subtitleSummary,
+                subtitles = availableSubtitles,
+                selectedSubtitle = selectedSubtitle,
+                onSelectSubtitle = { subtitle ->
+                    menuPage = null
+                    onSelectSubtitle(subtitle)
+                },
+                loopVideo = loopVideo,
+                onToggleLoop = { loopVideo = !loopVideo },
+                sleepTimerSummary = sleepSummary,
+                sleepTimerMinutes = sleepTimerMinutes,
+                onSelectSleepTimer = { minutes ->
+                    sleepTimerMinutes = minutes
+                    menuPage = null
+                },
+                onLockScreen = {
+                    controlsLocked = true
+                    menuPage = null
+                },
             )
         }
         Column(
@@ -1894,49 +2021,222 @@ private fun OverlayCircleButton(
 }
 
 @Composable
-private fun QualityDialog(
+private fun PlayerMenuSheet(
+    page: PlayerMenuPage,
+    onPageChange: (PlayerMenuPage) -> Unit,
+    onDismiss: () -> Unit,
+    qualitySummary: String,
     qualities: List<Int>,
     selectedHeight: Int?,
-    onSelect: (Int?) -> Unit,
-    onDismiss: () -> Unit,
+    onSelectQuality: (Int?) -> Unit,
+    speedSummary: String,
+    playbackSpeed: Float,
+    onSelectSpeed: (Float) -> Unit,
+    subtitleSummary: String,
+    subtitles: List<YouTubeSubtitle>,
+    selectedSubtitle: YouTubeSubtitle?,
+    onSelectSubtitle: (YouTubeSubtitle?) -> Unit,
+    loopVideo: Boolean,
+    onToggleLoop: () -> Unit,
+    sleepTimerSummary: String,
+    sleepTimerMinutes: Int?,
+    onSelectSleepTimer: (Int?) -> Unit,
+    onLockScreen: () -> Unit,
 ) {
-    Dialog(onDismissRequest = onDismiss) {
-        Column(
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .background(ColorSurface, RoundedCornerShape(12.dp))
-                .padding(vertical = 8.dp),
+                .fillMaxSize()
+                .background(Color(0x99000000))
+                .clickable(onClick = onDismiss),
+            contentAlignment = Alignment.BottomCenter,
         ) {
-            Text(
-                text = "Kualitas video",
-                color = ColorTextPrimary,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            )
-            QualityOptionRow(
-                label = "Otomatis",
-                selected = selectedHeight == null,
-                onClick = { onSelect(null) },
-            )
-            qualities.forEach { height ->
-                QualityOptionRow(
-                    label = "${height}p",
-                    selected = selectedHeight == height,
-                    onClick = { onSelect(height) },
-                )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        ColorSurface,
+                        RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+                    )
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    )
+                    .navigationBarsPadding()
+                    .padding(vertical = 8.dp),
+            ) {
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(36.dp)
+                            .height(4.dp)
+                            .background(ColorDivider, RoundedCornerShape(2.dp)),
+                    )
+                }
+                when (page) {
+                    PlayerMenuPage.Menu -> {
+                        PlayerMenuRow(
+                            icon = Icons.Default.Tune,
+                            title = "Kualitas video",
+                            subtitle = qualitySummary,
+                            showChevron = true,
+                            onClick = { onPageChange(PlayerMenuPage.Quality) },
+                        )
+                        PlayerMenuRow(
+                            icon = Icons.Default.Speed,
+                            title = "Kecepatan pemutaran",
+                            subtitle = speedSummary,
+                            showChevron = true,
+                            onClick = { onPageChange(PlayerMenuPage.Speed) },
+                        )
+                        PlayerMenuRow(
+                            icon = Icons.Default.ClosedCaption,
+                            title = "Teks (CC)",
+                            subtitle = subtitleSummary,
+                            showChevron = true,
+                            onClick = { onPageChange(PlayerMenuPage.Subtitles) },
+                        )
+                        PlayerMenuRow(
+                            icon = Icons.Default.Lock,
+                            title = "Kunci layar",
+                            onClick = onLockScreen,
+                        )
+                        PlayerMenuRow(
+                            icon = Icons.Default.Timer,
+                            title = "Timer tidur",
+                            subtitle = sleepTimerSummary,
+                            showChevron = true,
+                            onClick = { onPageChange(PlayerMenuPage.SleepTimer) },
+                        )
+                        PlayerMenuRow(
+                            icon = Icons.Default.RepeatOne,
+                            title = "Ulang video",
+                            trailing = {
+                                Switch(
+                                    checked = loopVideo,
+                                    onCheckedChange = { onToggleLoop() },
+                                )
+                            },
+                            onClick = onToggleLoop,
+                        )
+                    }
+                    PlayerMenuPage.Quality -> {
+                        PlayerMenuHeader(
+                            title = "Kualitas video",
+                            onBack = { onPageChange(PlayerMenuPage.Menu) },
+                        )
+                        PlayerMenuOptionRow(
+                            label = "Otomatis",
+                            selected = selectedHeight == null,
+                            onClick = { onSelectQuality(null) },
+                        )
+                        qualities.forEach { height ->
+                            PlayerMenuOptionRow(
+                                label = "${height}p",
+                                selected = selectedHeight == height,
+                                onClick = { onSelectQuality(height) },
+                            )
+                        }
+                    }
+                    PlayerMenuPage.Speed -> {
+                        PlayerMenuHeader(
+                            title = "Kecepatan pemutaran",
+                            onBack = { onPageChange(PlayerMenuPage.Menu) },
+                        )
+                        PlaybackSpeedOptions.forEach { speed ->
+                            PlayerMenuOptionRow(
+                                label = formatPlaybackSpeed(speed),
+                                selected = kotlin.math.abs(speed - playbackSpeed) < 0.001f,
+                                onClick = { onSelectSpeed(speed) },
+                            )
+                        }
+                    }
+                    PlayerMenuPage.Subtitles -> {
+                        PlayerMenuHeader(
+                            title = "Teks (CC)",
+                            onBack = { onPageChange(PlayerMenuPage.Menu) },
+                        )
+                        if (subtitles.isEmpty()) {
+                            Text(
+                                text = "Tidak ada teks untuk video ini.",
+                                color = ColorMuted,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                            )
+                        } else {
+                            PlayerMenuOptionRow(
+                                label = "Nonaktif",
+                                selected = selectedSubtitle == null,
+                                onClick = { onSelectSubtitle(null) },
+                            )
+                            subtitles.forEach { subtitle ->
+                                PlayerMenuOptionRow(
+                                    label = subtitle.label,
+                                    selected = selectedSubtitle?.url == subtitle.url,
+                                    onClick = { onSelectSubtitle(subtitle) },
+                                )
+                            }
+                        }
+                    }
+                    PlayerMenuPage.SleepTimer -> {
+                        PlayerMenuHeader(
+                            title = "Timer tidur",
+                            onBack = { onPageChange(PlayerMenuPage.Menu) },
+                        )
+                        PlayerMenuOptionRow(
+                            label = "Nonaktif",
+                            selected = sleepTimerMinutes == null,
+                            onClick = { onSelectSleepTimer(null) },
+                        )
+                        SleepTimerOptions.forEach { minutes ->
+                            PlayerMenuOptionRow(
+                                label = "$minutes menit",
+                                selected = sleepTimerMinutes == minutes,
+                                onClick = { onSelectSleepTimer(minutes) },
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
             }
         }
     }
 }
 
 @Composable
-private fun QualityOptionRow(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun PlayerMenuHeader(title: String, onBack: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClick = onBack, modifier = Modifier.size(44.dp)) {
+            Icon(
+                imageVector = Icons.Default.ArrowBack,
+                contentDescription = "Kembali",
+                tint = ColorTextPrimary,
+            )
+        }
+        Text(title, color = ColorTextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun PlayerMenuOptionRow(label: String, selected: Boolean, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -1952,6 +2252,54 @@ private fun QualityOptionRow(label: String, selected: Boolean, onClick: () -> Un
                 contentDescription = "Dipilih",
                 tint = ColorAccent,
                 modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlayerMenuRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String? = null,
+    showChevron: Boolean = false,
+    trailing: (@Composable () -> Unit)? = null,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = ColorTextPrimary,
+            modifier = Modifier.size(22.dp),
+        )
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = ColorTextPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(text = subtitle, color = ColorMuted, fontSize = 12.sp)
+            }
+        }
+        if (trailing != null) {
+            trailing()
+        } else if (showChevron) {
+            Icon(
+                imageVector = Icons.Default.KeyboardArrowRight,
+                contentDescription = null,
+                tint = ColorMuted,
+                modifier = Modifier.size(20.dp),
             )
         }
     }

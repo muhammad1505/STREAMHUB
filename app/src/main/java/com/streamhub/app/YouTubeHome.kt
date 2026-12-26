@@ -28,17 +28,43 @@ internal data class YoutubeHomeFeed(
 
 internal object YouTubeHomeLoader {
     private const val MAX_VIDEOS = 30
+    private const val MAX_VIDEOS_PER_QUERY = 10
     private const val MAX_PLAYLISTS = 12
     private const val MIN_FILTERED_VIDEOS = 4
     private const val MAX_VIDEO_DURATION_SECONDS = 30 * 60L
     private const val ALBUM_QUERY = "album musik indonesia"
     private const val MIX_QUERY = "mix lagu indonesia"
+    private val RECOMMENDATION_QUERIES = listOf(
+        "hiburan indonesia",
+        "teknologi indonesia",
+        "olahraga indonesia",
+        "film trailer indonesia",
+        "komedi indonesia",
+    )
+
+    suspend fun loadRecommendations(): YoutubeHomeFeed =
+        withContext(Dispatchers.IO) {
+            YouTubeStreamResolver.ensureInitialized()
+            coroutineScope {
+                val videoTasks = RECOMMENDATION_QUERIES.map { query ->
+                    async { safeVideos(query, MAX_VIDEOS_PER_QUERY) }
+                }
+                val albums = async { safePlaylists(ALBUM_QUERY, mixOnly = false) }
+                val mixes = async { safePlaylists(MIX_QUERY, mixOnly = true) }
+                val lists = videoTasks.map { it.await() }
+                YoutubeHomeFeed(
+                    videos = interleaveVideos(lists, MAX_VIDEOS),
+                    albums = albums.await(),
+                    mixes = mixes.await(),
+                )
+            }
+        }
 
     suspend fun load(query: String, withShelves: Boolean): YoutubeHomeFeed =
         withContext(Dispatchers.IO) {
             YouTubeStreamResolver.ensureInitialized()
             coroutineScope {
-                val videos = async { searchVideos(query) }
+                val videos = async { searchVideos(query, MAX_VIDEOS) }
                 if (!withShelves) {
                     YoutubeHomeFeed(videos = videos.await())
                 } else {
@@ -53,6 +79,15 @@ internal object YouTubeHomeLoader {
             }
         }
 
+    private fun safeVideos(query: String, limit: Int): List<YoutubeVideo> =
+        try {
+            searchVideos(query, limit)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            emptyList()
+        }
+
     private fun safePlaylists(query: String, mixOnly: Boolean): List<YoutubePlaylist> =
         try {
             searchPlaylists(query, mixOnly)
@@ -62,7 +97,7 @@ internal object YouTubeHomeLoader {
             emptyList()
         }
 
-    private fun searchVideos(query: String): List<YoutubeVideo> {
+    private fun searchVideos(query: String, limit: Int): List<YoutubeVideo> {
         val handler = YoutubeSearchQueryHandlerFactory.getInstance().fromQuery(
             query,
             listOf(YoutubeSearchQueryHandlerFactory.VIDEOS),
@@ -75,7 +110,7 @@ internal object YouTubeHomeLoader {
                 stream.toYoutubeVideo()
             }
             .distinctBy { it.id }
-            .take(MAX_VIDEOS)
+            .take(limit)
         val filtered = raw.filter {
             it.durationSeconds in 1L..MAX_VIDEO_DURATION_SECONDS
         }
@@ -100,6 +135,22 @@ internal object YouTubeHomeLoader {
         val mixes = raw.filter { it.title.contains("mix", ignoreCase = true) }
         return if (mixes.size >= MIN_FILTERED_VIDEOS) mixes else raw
     }
+}
+
+internal fun interleaveVideos(lists: List<List<YoutubeVideo>>, limit: Int): List<YoutubeVideo> {
+    val result = ArrayList<YoutubeVideo>()
+    val seen = HashSet<String>()
+    val maxSize = lists.maxOfOrNull { it.size } ?: 0
+    var index = 0
+    while (result.size < limit && index < maxSize) {
+        for (list in lists) {
+            val item = list.getOrNull(index) ?: continue
+            if (seen.add(item.id)) result.add(item)
+            if (result.size >= limit) break
+        }
+        index++
+    }
+    return result
 }
 
 internal fun StreamInfoItem.toYoutubeVideo(): YoutubeVideo? {

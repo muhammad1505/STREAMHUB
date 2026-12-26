@@ -3,14 +3,14 @@
 Aplikasi Android native (Kotlin + Jetpack Compose) untuk menjelajah, memutar, dan mengunduh media dengan antarmuka flat dark yang ringan untuk perangkat low-end hingga high-end.
 
 ## Implementasi saat ini
-- Beranda ala YouTube: bagian "Rekomendasi video harian" berisi video berdurasi normal, lalu rak "Album" dan "Mix playlist" berisi kartu playlist yang dapat dibuka untuk memilih video di dalamnya. Pencarian manual menampilkan daftar video sesuai judul.
+- Beranda ala YouTube: bagian "Rekomendasi video harian" mencampur video dari beberapa topik (hiburan, teknologi, olahraga, film, komedi) dengan durasi normal, lalu rak "Album" dan "Mix playlist" berisi kartu playlist yang dapat dibuka untuk memilih video di dalamnya. Pencarian manual menampilkan daftar video sesuai judul.
 - Daftar video dan playlist diambil lewat pencarian publik NewPipeExtractor v0.27.1 tanpa login atau API key, lalu URL stream diambil lewat extractor yang sama dan diputar dengan Media3 ExoPlayer tanpa iklan.
 - Kategori cepat: Rekomendasi, Musik, Gaming, Berita, Film, Teknologi, Olahraga, Komedi, dan Edukasi. Tab Explore menampilkan pintasan kategori.
 - UI flat dark AMOLED: warna solid, tanpa shadow atau gradient berat, thumbnail 320px dimuat bertahap dengan cache memori.
 - Aset aplikasi lengkap: ikon adaptive (termasuk ikon monokrom Android 13+), splash screen gelap, logo di Beranda/Settings, dan placeholder thumbnail flat.
 - Pemilih dokumen Android untuk membuka file audio/video lokal.
 - Playback file lokal dan URL media langsung menggunakan AndroidX Media3 ExoPlayer.
-- Detail video YouTube: judul, channel, jumlah suka, deskripsi video yang bisa dibuka-tutup, lalu komentar dengan avatar asli (atau inisial berwarna) dan tombol muat lebih banyak. Resolusi dipilih lewat ikon gear di pojok kanan atas pemutar (Otomatis atau 1080p/720p/480p/360p sesuai stream yang tersedia). Jumlah dislike disembunyikan oleh YouTube sehingga ditampilkan sebagai keterangan.
+- Detail video YouTube: judul, channel, jumlah suka, deskripsi video yang bisa dibuka-tutup, lalu komentar dengan avatar asli (atau inisial berwarna) dan tombol muat lebih banyak. Ikon gear di pojok kanan atas pemutar membuka menu: Kualitas video, Kecepatan pemutaran (0,25x-2x), Teks (CC) bila tersedia, Kunci layar, Timer tidur (5-60 menit), dan Ulang video. Jumlah dislike disembunyikan oleh YouTube sehingga ditampilkan sebagai keterangan.
 - Unduh video YouTube (stream gabungan audio+video) lewat tombol ikon unduh di pojok kanan atas pemutar atau ikon unduh cepat di kartu Beranda. Tab Downloads juga menerima tautan playlist YouTube untuk mengunduh video-videonya secara berurutan ke folder Downloads/STREAMHUB dengan progres di layar.
 - Download URL HTTPS langsung menggunakan Android DownloadManager. Hanya gunakan URL media yang kamu miliki atau yang secara eksplisit mengizinkan pengunduhan.
 - Tidak melakukan bypass DRM. Pemutaran YouTube memakai extractor pihak ketiga: tidak resmi, dapat melanggar ketentuan YouTube, tidak cocok untuk Play Store, dan rawan rusak bila YouTube berubah.
@@ -30,7 +30,7 @@ Aplikasi Android native (Kotlin + Jetpack Compose) untuk menjelajah, memutar, da
 - Unduhan YouTube hanya memakai stream gabungan audio+video (biasanya sampai 720p) karena aplikasi belum punya muxer untuk menggabungkan video-only dan audio. Unduhan YouTube menampilkan progres teks; unduhan tautan langsung lewat DownloadManager belum punya antrean/progress di UI, resume khusus, konversi format, katalog API pihak ketiga, atau sinkronisasi library otomatis.
 - Playback background penuh memerlukan implementasi MediaSessionService dan notifikasi media; belum termasuk dalam starter ini.
 - Untuk YouTube, pemutaran memakai extractor pihak ketiga tanpa iklan. Gunakan sesuai ketentuan yang berlaku di wilayahmu.
-- Pemutaran YouTube memakai NewPipeExtractor + Media3 ExoPlayer. Video dengan pembatasan (umur, wilayah, berbayar, pribadi) dapat gagal diputar. Unduhan YouTube masih memakai stream gabungan hasil extractor; integrasi yt-dlp belum dipasang karena membutuhkan runtime Python yang memperbesar APK.
+- Pemutaran YouTube memakai NewPipeExtractor + Media3 ExoPlayer. Video made-for-kids (misalnya lagu anak) diputar lewat fallback client IOS_PRODUCER tanpa login; client ini tidak memberi teks/CC dan hanya H.264/AAC sampai 1080p. Video dengan pembatasan lain (umur, wilayah, berbayar, pribadi) dapat tetap gagal diputar. Unduhan YouTube masih memakai stream gabungan hasil extractor; integrasi yt-dlp belum dipasang karena membutuhkan runtime Python yang memperbesar APK.
 - Feed, pencarian, dan stream YouTube bergantung pada struktur dan API publik YouTube; jika YouTube mengubahnya, feed atau pemutaran dapat gagal sampai parser/extractor diperbarui.
 
 ## Rilis 0.0.1

@@ -1,10 +1,12 @@
 package com.streamhub.app
 
+import androidx.media3.common.MimeTypes
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException
 
 class YouTubeExtrasTest {
     private fun track(
@@ -156,5 +158,108 @@ class YouTubeExtrasTest {
         val raw = "Halo<br>Dunia <a href=\"https://contoh.test\">tautan</a> &amp; lagi<br><br><br>Selesai"
         val cleaned = cleanYouTubeDescription(raw)
         assertEquals("Halo\nDunia tautan & lagi\n\nSelesai", cleaned)
+    }
+
+    @Test
+    fun playbackSpeedAndQualityLabelsAreReadable() {
+        assertEquals("1x", formatPlaybackSpeed(1f))
+        assertEquals("1,25x", formatPlaybackSpeed(1.25f))
+        assertEquals("0,5x", formatPlaybackSpeed(0.5f))
+        assertEquals("Otomatis (720p)", qualitySummaryLabel(null, listOf(720, 360)))
+        assertEquals("Otomatis", qualitySummaryLabel(null, emptyList()))
+        assertEquals("480p", qualitySummaryLabel(480, listOf(720, 360)))
+    }
+
+    @Test
+    fun subtitleMimeTypeUsesMedia3Constants() {
+        assertEquals(MimeTypes.APPLICATION_TTML, subtitleMimeType("ttml"))
+        assertEquals(MimeTypes.TEXT_VTT, subtitleMimeType("VTT"))
+        assertEquals(MimeTypes.APPLICATION_SUBRIP, subtitleMimeType("srt"))
+        assertNull(subtitleMimeType("unknown"))
+    }
+
+    @Test
+    fun interleaveVideosRoundRobinsAndDeduplicates() {
+        fun video(id: String) = YoutubeVideo(
+            id = id,
+            title = id,
+            channel = "channel",
+            views = "1 x ditonton",
+            published = "1 hari lalu",
+            duration = "1:00",
+            durationSeconds = 60,
+        )
+        val result = interleaveVideos(
+            listOf(
+                listOf(video("a1"), video("a2"), video("shared")),
+                listOf(video("b1"), video("shared"), video("b2")),
+            ),
+            5,
+        )
+        assertEquals(listOf("a1", "b1", "a2", "shared", "b2"), result.map { it.id })
+    }
+
+    @Test
+    fun parseIosProducerResponseBuildsAdaptiveStreams() {
+        val json = """
+            {
+              "playabilityStatus": {"status": "OK"},
+              "videoDetails": {
+                "title": "Lagu Anak",
+                "author": "Channel Anak",
+                "lengthSeconds": "125",
+                "viewCount": "12345",
+                "shortDescription": "Deskripsi<br>anak"
+              },
+              "streamingData": {
+                "adaptiveFormats": [
+                  {
+                    "itag": 299,
+                    "url": "https://example.test/v1080",
+                    "mimeType": "video/mp4; codecs=\"avc1.64002A\"",
+                    "bitrate": 5000000,
+                    "width": 1920,
+                    "height": 1080,
+                    "fps": 60,
+                    "qualityLabel": "1080p60",
+                    "quality": "hd1080",
+                    "contentLength": "1000",
+                    "approxDurationMs": "125000"
+                  },
+                  {
+                    "itag": 140,
+                    "url": "https://example.test/a140",
+                    "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+                    "bitrate": 128000,
+                    "audioSampleRate": "44100",
+                    "audioChannels": 2,
+                    "quality": "medium",
+                    "contentLength": "200",
+                    "approxDurationMs": "125000"
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val resolved = parseIosProducerPlayerResponse(json)
+
+        assertEquals("Lagu Anak", resolved.title)
+        assertEquals("Channel Anak", resolved.uploader)
+        assertEquals("Deskripsi\nanak", resolved.description)
+        assertEquals(125L, resolved.durationSeconds)
+        assertEquals(12345L, resolved.viewCount)
+        assertTrue(resolved.progressiveOnly)
+        assertEquals(listOf(1080), availableQualityHeights(resolved))
+        val selected = selectYouTubeStreams(resolved, 1080)
+        assertEquals(1080, selected.videoOnly?.height)
+        assertEquals(140, selected.audio?.itag)
+    }
+
+    @Test(expected = ContentNotAvailableException::class)
+    fun parseIosProducerResponseRejectsUnplayableStatus() {
+        parseIosProducerPlayerResponse(
+            """{"playabilityStatus":{"status":"UNPLAYABLE","reason":"This video is not available"}}""",
+        )
     }
 }
