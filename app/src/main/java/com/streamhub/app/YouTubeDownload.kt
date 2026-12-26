@@ -507,7 +507,7 @@ private suspend fun downloadWithNativeStream(
     val itemUri = resolver.insert(collection, values)
         ?: throw IOException("Tidak dapat membuat file unduhan.")
 
-    try {
+    return try {
         resolver.openOutputStream(itemUri)?.use { output ->
             val dataSource = YouTubeHttpDataSourceFactory(
                 rangeParameterEnabled = false,
