@@ -200,7 +200,7 @@ private fun parseFormat(obj: JSONObject, isVideoOnly: Boolean): ParsedFormat? {
         item.setWidth(width)
         item.setFps(obj.optInt("fps", 0))
         val qualityLabel = obj.optString("qualityLabel").ifBlank { "${height}p" }
-        item.setResolutionString(qualityLabel)
+        item.resolutionString = qualityLabel
         val stream = VideoStream.Builder()
             .setId(itag.toString())
             .setContent(streamUrl, true)

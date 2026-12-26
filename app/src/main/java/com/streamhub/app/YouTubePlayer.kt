@@ -122,10 +122,8 @@ internal object YouTubePlaybackBuilder {
         return trimmed
     }
 
-    private companion object {
-        const val SUBTITLE_USER_AGENT =
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:153.0) Gecko/20100101 Firefox/153.0"
-    }
+    private const val SUBTITLE_USER_AGENT =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:153.0) Gecko/20100101 Firefox/153.0"
 }
 
 internal fun subtitleMimeType(extension: String): String? = when (extension.lowercase()) {
