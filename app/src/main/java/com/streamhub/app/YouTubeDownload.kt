@@ -18,9 +18,11 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.exceptions.ExtractionException
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.net.URI
 import java.net.URLDecoder
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -303,6 +305,53 @@ private fun mimeTypeForFileExtension(extension: String, audioOnly: Boolean): Str
     }
 }
 
+// yt-dlp resmi yang dipaketkan di aset aplikasi (lihat engine.json). Library
+// youtubedl-android 0.18.1 masih membawa yt-dlp lama di res/raw yang sudah
+// tidak cocok dengan YouTube saat ini, jadi aset ini dipasang ke lokasi yang
+// dipakai library sebelum YoutubeDL.init(), dengan verifikasi SHA-256.
+private const val YTDLP_ENGINE_VERSION = "2026.10.21"
+private const val YTDLP_ENGINE_SHA256 =
+    "b7af77f686e95f7845ce8d09d21957718febb8b48b30555adb9dd2292ad7bf14"
+
+private fun sha256Hex(file: File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    file.inputStream().use { input ->
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            val read = input.read(buffer)
+            if (read <= 0) break
+            digest.update(buffer, 0, read)
+        }
+    }
+    return digest.digest().joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
+}
+
+internal fun installBundledYtDlpEngine(context: Context) {
+    val target = File(
+        context.applicationContext.noBackupFilesDir,
+        "youtubedl-android/yt-dlp/yt-dlp",
+    )
+    if (target.isFile && sha256Hex(target) == YTDLP_ENGINE_SHA256) return
+    target.parentFile?.mkdirs()
+    val temporary = File(target.parentFile, "yt-dlp.tmp")
+    try {
+        context.applicationContext.assets.open("yt-dlp").use { input ->
+            FileOutputStream(temporary).use { output ->
+                input.copyTo(output)
+                output.fd.sync()
+            }
+        }
+        val actual = sha256Hex(temporary)
+        require(actual == YTDLP_ENGINE_SHA256) { "Verifikasi mesin yt-dlp $YTDLP_ENGINE_VERSION gagal." }
+        if (!temporary.renameTo(target)) {
+            target.delete()
+            require(temporary.renameTo(target)) { "Gagal memasang mesin yt-dlp." }
+        }
+    } finally {
+        temporary.delete()
+    }
+}
+
 private val ytDlpInitLock = Any()
 private val ytDlpInitialized = AtomicBoolean(false)
 
@@ -310,6 +359,7 @@ private fun ensureYtDlpInitialized(context: Context) {
     if (ytDlpInitialized.get()) return
     synchronized(ytDlpInitLock) {
         if (!ytDlpInitialized.get()) {
+            installBundledYtDlpEngine(context)
             YoutubeDL.getInstance().init(context.applicationContext)
             ytDlpInitialized.set(true)
         }
@@ -335,14 +385,20 @@ private suspend fun downloadWithYtDlp(
     val tempDir = File(root, "job_${System.nanoTime()}").apply { mkdirs() }
     try {
         val request = YoutubeDLRequest("https://www.youtube.com/watch?v=$videoId")
+        request.addOption("--ignore-config")
+        request.addOption("--no-colors")
         request.addOption("--no-playlist")
-        request.addOption("--no-mtime")
         request.addOption("--newline")
         request.addOption("--no-warnings")
+        request.addOption("--socket-timeout", 30)
+        request.addOption("--retries", 10)
+        request.addOption("--fragment-retries", 10)
+        request.addOption("--no-mtime")
         request.addOption("-f", ytDlpFormatSelector(choice))
-        request.addOption(
-            "-o",
-            "${tempDir.absolutePath}/%(title).80B_%(id)s.%(ext)s",
+        request.addOption("-o", "${tempDir.absolutePath}/media.%(ext)s")
+        val manifest = File(tempDir, "result.txt")
+        request.addCommands(
+            listOf("--print-to-file", "after_move:filepath", manifest.absolutePath),
         )
         val processId = "streamhub-$videoId-${System.nanoTime()}"
         val response = try {
@@ -360,17 +416,9 @@ private suspend fun downloadWithYtDlp(
         if (response.exitCode != 0) {
             throw IOException("yt-dlp gagal mengunduh video.")
         }
-        val downloaded = tempDir.listFiles()
-            ?.filter { file ->
-                file.isFile && file.length() > 0 &&
-                    !file.name.endsWith(".part") && !file.name.endsWith(".ytdl")
-            }
-            ?.maxByOrNull { it.lastModified() }
-            ?: throw IOException("File hasil unduhan yt-dlp tidak ditemukan.")
+        val downloaded = resolveYtDlpOutput(tempDir, manifest)
         val extension = downloaded.extension.lowercase(Locale.US).ifBlank { "mp4" }
-        val titleFromFile = downloaded.nameWithoutExtension.removeSuffix("_$videoId").trim()
-        val title = titleFromFile
-            .ifBlank { resolvedTitle }
+        val title = resolvedTitle
             .ifBlank { fallbackTitle }
             .ifBlank { "video_$videoId" }
         val fileName =
@@ -382,6 +430,33 @@ private suspend fun downloadWithYtDlp(
     } finally {
         runCatching { tempDir.deleteRecursively() }
     }
+}
+
+private fun resolveYtDlpOutput(tempDir: File, manifest: File): File {
+    val sidecarExtensions = setOf(
+        "txt", "srt", "vtt", "ass", "lrc", "ttml", "srv1", "srv2", "srv3",
+        "jpg", "jpeg", "png", "webp", "gif", "part", "ytdl",
+    )
+    val fromManifest = manifest.takeIf { it.isFile }
+        ?.readLines()
+        ?.map { it.trim() }
+        ?.lastOrNull { line ->
+            line.isNotEmpty() &&
+                line.substringAfterLast('.', "").lowercase(Locale.US) !in sidecarExtensions
+        }
+        ?.let { path -> File(path).takeIf { file ->
+            file.isFile && file.length() > 0 &&
+                file.canonicalFile.parentFile == tempDir.canonicalFile &&
+                file.name.startsWith("media.")
+        } }
+    if (fromManifest != null) return fromManifest
+    return tempDir.listFiles()
+        ?.filter { file ->
+            file.isFile && file.length() > 0 && file.name.startsWith("media.") &&
+                !file.name.endsWith(".part") && !file.name.endsWith(".ytdl")
+        }
+        ?.maxByOrNull { it.lastModified() }
+        ?: throw IOException("File hasil unduhan yt-dlp tidak ditemukan.")
 }
 
 private suspend fun copyFileToMediaStore(
