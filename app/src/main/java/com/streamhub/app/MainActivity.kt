@@ -197,10 +197,16 @@ fun StreamHubApp() {
         feedError = null
         feed = YoutubeHomeFeed()
         try {
+            val prefs = context.getSharedPreferences("home", android.content.Context.MODE_PRIVATE)
+            val recent = prefs.getString("recent", "").orEmpty().split('\n').filter { it.isNotBlank() }
+            if (submittedQuery.isNotBlank()) {
+                val updated = (listOf(submittedQuery.trim()) + recent).distinct().take(6)
+                prefs.edit().putString("recent", updated.joinToString("\n")).apply()
+            }
             val result = if (isDefaultHome) {
-                YouTubeHomeLoader.loadRecommendations()
+                YouTubeHomeLoader.loadRecommendations(recent)
             } else {
-                YouTubeHomeLoader.load(feedQuery, showHomeShelves)
+                YouTubeHomeLoader.load(feedQuery, showHomeShelves, submittedQuery.isNotBlank())
             }
             feed = result
             if (result.videos.isEmpty() &&

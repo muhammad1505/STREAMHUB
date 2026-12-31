@@ -33,61 +33,64 @@ internal object YouTubeHomeLoader {
     private const val MAX_PLAYLISTS = 12
     private const val MIN_FILTERED_VIDEOS = 4
     private const val MAX_VIDEO_DURATION_SECONDS = 30 * 60L
-    private const val ALBUM_QUERY = "album musik indonesia"
-    private const val MIX_QUERY = "mix lagu indonesia"
-    private val RECOMMENDATION_QUERIES = listOf(
-        "hiburan indonesia",
-        "teknologi indonesia",
-        "olahraga indonesia",
-        "film trailer indonesia",
-        "komedi indonesia",
+    private val ALBUM_QUERIES = listOf("album musik indonesia", "full album pop indonesia", "album lagu terbaru", "album akustik indonesia")
+    private val MIX_QUERIES = listOf("mix lagu indonesia", "mix lagu santai", "mix lagu galau", "dj mix indonesia")
+    private val TOPICS = listOf(
+        "hiburan indonesia", "teknologi indonesia", "olahraga indonesia",
+        "film trailer indonesia", "komedi indonesia", "kuliner indonesia",
+        "traveling indonesia", "podcast indonesia", "sains populer",
+        "game indonesia", "otomotif indonesia", "berita hari ini",
+        "dokumenter indonesia", "tutorial kreatif", "musik terbaru",
     )
 
-    suspend fun loadRecommendations(): YoutubeHomeFeed =
+    // Topik diacak tiap muat; pencarian terakhir pengguna ikut jadi bahan.
+    suspend fun loadRecommendations(recent: List<String> = emptyList()): YoutubeHomeFeed =
         withContext(Dispatchers.IO) {
             YouTubeStreamResolver.ensureInitialized()
             coroutineScope {
-                val videoTasks = RECOMMENDATION_QUERIES.map { query ->
+                val queries = (recent.shuffled().take(2) + TOPICS.shuffled()).distinct().take(6)
+                val videoTasks = queries.map { query ->
                     async { safeVideos(query, MAX_VIDEOS_PER_QUERY) }
                 }
-                val albums = async { safePlaylists(ALBUM_QUERY, mixOnly = false) }
-                val mixes = async { safePlaylists(MIX_QUERY, mixOnly = true) }
+                val albums = async { safePlaylists(ALBUM_QUERIES.random(), mixOnly = false) }
+                val mixes = async { safePlaylists(MIX_QUERIES.random(), mixOnly = true) }
                 val lists = videoTasks.map { it.await() }
                 YoutubeHomeFeed(
                     videos = interleaveVideos(lists, MAX_VIDEOS),
-                    albums = albums.await(),
-                    mixes = mixes.await(),
+                    albums = albums.await().shuffled(),
+                    mixes = mixes.await().shuffled(),
                 )
             }
         }
 
-    suspend fun load(query: String, withShelves: Boolean): YoutubeHomeFeed =
+    suspend fun load(query: String, withShelves: Boolean, isSearch: Boolean = false): YoutubeHomeFeed =
         withContext(Dispatchers.IO) {
             YouTubeStreamResolver.ensureInitialized()
             coroutineScope {
-                val videos = async { searchVideos(query, MAX_VIDEOS) }
+                // Pencarian pengguna tidak dibatasi durasi agar kompilasi panjang ikut tampil.
+                val videos = async { searchVideos(query, MAX_VIDEOS, shortOnly = !isSearch) }
                 val playlists = async { safePlaylists(query, mixOnly = false) }
-                if (!withShelves) {
-                    YoutubeHomeFeed(
-                        videos = videos.await(),
-                        playlists = playlists.await(),
-                    )
-                } else {
-                    val albums = async { safePlaylists(ALBUM_QUERY, mixOnly = false) }
-                    val mixes = async { safePlaylists(MIX_QUERY, mixOnly = true) }
-                    YoutubeHomeFeed(
-                        videos = videos.await(),
-                        albums = albums.await(),
-                        mixes = mixes.await(),
-                        playlists = playlists.await(),
-                    )
-                }
+                val albumQuery = if (isSearch) "$query full album" else ALBUM_QUERIES.first()
+                val mixQuery = if (isSearch) "$query mix" else MIX_QUERIES.first()
+                val shelves = withShelves || isSearch
+                val albums = async { if (shelves) safePlaylists(albumQuery, mixOnly = false) else emptyList() }
+                val mixes = async { if (shelves) safePlaylists(mixQuery, mixOnly = true) else emptyList() }
+                val found = playlists.await()
+                val seen = found.mapTo(HashSet()) { it.url }
+                val uniqueMixes = mixes.await().filter { seen.add(it.url) }
+                val uniqueAlbums = albums.await().filter { seen.add(it.url) }
+                YoutubeHomeFeed(
+                    videos = videos.await(),
+                    albums = uniqueAlbums,
+                    mixes = uniqueMixes,
+                    playlists = found,
+                )
             }
         }
 
     private fun safeVideos(query: String, limit: Int): List<YoutubeVideo> =
         try {
-            searchVideos(query, limit)
+            searchVideos(query, 20).shuffled().take(limit)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -103,7 +106,7 @@ internal object YouTubeHomeLoader {
             emptyList()
         }
 
-    private fun searchVideos(query: String, limit: Int): List<YoutubeVideo> {
+    private fun searchVideos(query: String, limit: Int, shortOnly: Boolean = true): List<YoutubeVideo> {
         val handler = YoutubeSearchQueryHandlerFactory.getInstance().fromQuery(
             query,
             listOf(YoutubeSearchQueryHandlerFactory.VIDEOS),
@@ -120,7 +123,7 @@ internal object YouTubeHomeLoader {
         val filtered = raw.filter {
             it.durationSeconds in 1L..MAX_VIDEO_DURATION_SECONDS
         }
-        return if (filtered.size >= MIN_FILTERED_VIDEOS) filtered else raw
+        return if (shortOnly && filtered.size >= MIN_FILTERED_VIDEOS) filtered else raw
     }
 
     private fun searchPlaylists(query: String, mixOnly: Boolean): List<YoutubePlaylist> {

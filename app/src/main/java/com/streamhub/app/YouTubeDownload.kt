@@ -543,7 +543,8 @@ internal suspend fun downloadYouTubeVideo(
         )
     } catch (cancelled: CancellationException) {
         throw cancelled
-    } catch (_: Throwable) {
+    } catch (error: Throwable) {
+        android.util.Log.w("StreamHub", "yt-dlp gagal, pakai pengunduh cadangan", error)
         null
     }
     if (ytDlpFileName != null) return@withContext ytDlpFileName

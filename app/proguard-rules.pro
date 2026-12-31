@@ -47,3 +47,7 @@
     private void writeObject(java.io.ObjectOutputStream);
     private void readObject(java.io.ObjectInputStream);
 }
+
+# Runtime Python youtubedl-android diekstrak lewat commons-compress, yang membuat
+# ZipExtraField via reflection. Tanpa ini init yt-dlp gagal di build release.
+-keep class org.apache.commons.compress.archivers.zip.** { *; }
