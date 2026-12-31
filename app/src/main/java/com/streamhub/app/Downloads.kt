@@ -1,6 +1,33 @@
 package com.streamhub.app
 
 import android.app.Notification
+import android.content.res.Configuration
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -8,7 +35,6 @@ import android.content.Context
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -115,22 +141,66 @@ internal object DownloadTracker {
     }
 }
 
+// Balon unduhan yang bisa digeser; disembunyikan saat lanskap (layar penuh).
 @Composable
-internal fun DownloadMiniBar(onClick: () -> Unit) {
-    val running = DownloadTracker.items.filter { it.running }
-    val first = running.lastOrNull() ?: return
-    Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
-        Column(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
-            LinearProgressIndicator(progress = { first.percent / 100f }, modifier = Modifier.fillMaxWidth())
-            Text(
-                text = "⬇ ${first.status} • ${first.title}" +
-                    if (running.size > 1) " (+${running.size - 1})" else "",
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+internal fun DownloadBubble() {
+    var drag by remember { mutableStateOf(Offset.Zero) }
+    val items = DownloadTracker.items
+    if (items.isEmpty()) return
+    if (LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE) return
+    var open by remember { mutableStateOf(false) }
+    val running = items.filter { it.running }
+
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val density = LocalDensity.current
+        val limitX = (constraints.maxWidth - with(density) { 84.dp.toPx() }).coerceAtLeast(0f)
+        val limitY = (constraints.maxHeight / 2 - with(density) { 110.dp.toPx() }).coerceAtLeast(0f)
+        Surface(
+            onClick = { open = true },
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.primaryContainer,
+            shadowElevation = 8.dp,
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 12.dp)
+                .offset { IntOffset(drag.x.roundToInt(), drag.y.roundToInt()) }
+                .pointerInput(limitX, limitY) {
+                    detectDragGestures { change, amount ->
+                        change.consume()
+                        drag = Offset(
+                            (drag.x + amount.x).coerceIn(-limitX, 0f),
+                            (drag.y + amount.y).coerceIn(-limitY, limitY),
+                        )
+                    }
+                },
+        ) {
+            Box(Modifier.size(60.dp), contentAlignment = Alignment.Center) {
+                running.lastOrNull()?.let { item ->
+                    CircularProgressIndicator(
+                        progress = { item.percent / 100f },
+                        modifier = Modifier.fillMaxSize().padding(3.dp),
+                    )
+                }
+                Icon(
+                    imageVector = when {
+                        running.isNotEmpty() -> Icons.Default.Download
+                        items.any { it.failed } -> Icons.Default.Close
+                        else -> Icons.Default.Check
+                    },
+                    contentDescription = "Detail unduhan",
+                )
+            }
         }
+    }
+
+    if (open) {
+        AlertDialog(
+            onDismissRequest = { open = false },
+            confirmButton = { TextButton(onClick = { open = false }) { Text("Tutup") } },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) { DownloadList() }
+            },
+        )
     }
 }
 

@@ -132,7 +132,6 @@ private tailrec fun Context.findComponentActivity(): ComponentActivity? = when (
 private fun applyPlayerFullscreen(
     activity: ComponentActivity?,
     fullscreen: Boolean,
-    dialogWindow: android.view.Window? = null,
 ) {
     if (activity == null) return
     activity.requestedOrientation = if (fullscreen) {
@@ -140,8 +139,7 @@ private fun applyPlayerFullscreen(
     } else {
         ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     }
-    val window = dialogWindow ?: activity.window
-    dialogWindow?.setLayout(-1, -1) // MATCH_PARENT
+    val window = activity.window
     if (android.os.Build.VERSION.SDK_INT >= 28) {
         // 1 = SHORT_EDGES (isi sampai area notch), 0 = bawaan
         window.attributes = window.attributes.apply { layoutInDisplayCutoutMode = if (fullscreen) 1 else 0 }
@@ -381,10 +379,7 @@ fun StreamHubApp() {
         Scaffold(
             containerColor = ColorBackground,
             bottomBar = {
-                Column {
-                    if (tab != "Downloads") DownloadMiniBar(onClick = { tab = "Downloads" })
-                    BottomBar(selectedTab = tab, onSelect = { tab = it })
-                }
+                BottomBar(selectedTab = tab, onSelect = { tab = it })
             },
         ) { padding ->
             when (tab) {
@@ -475,6 +470,7 @@ fun StreamHubApp() {
                 onDownloadPlaylist = { url -> startYouTubePlaylistDownload(url) },
             )
         }
+        if (tab != "Downloads" || activePlayback != null) DownloadBubble()
     }
 }
 
@@ -1428,12 +1424,12 @@ private fun PlayerDialog(
     onClose: () -> Unit,
     onDownloadPlaylist: (String) -> Unit,
 ) {
-    Dialog(
-        onDismissRequest = onClose,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false,
-        ),
+    // Bukan Dialog: jendela dialog punya tepi sendiri sehingga layar penuh tidak pernah penuh.
+    androidx.activity.compose.BackHandler(onBack = onClose)
+    androidx.compose.material3.Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = ColorBackground,
+        contentColor = ColorTextPrimary,
     ) {
         when (request) {
             is PlaybackRequest.YouTube -> YouTubePlayerScreen(video = request.video, onClose = onClose)
@@ -1633,14 +1629,12 @@ private fun YouTubePlayerScreen(
     DisposableEffect(video.id) {
         onDispose { exoPlayer.release() }
     }
-    val dialogWindow = (androidx.compose.ui.platform.LocalView.current.parent
-        as? androidx.compose.ui.window.DialogWindowProvider)?.window
     androidx.activity.compose.BackHandler(enabled = fullscreen) { fullscreen = false }
     DisposableEffect(video.id, fullscreen) {
         val activity = context.findComponentActivity()
-        applyPlayerFullscreen(activity, fullscreen, dialogWindow)
+        applyPlayerFullscreen(activity, fullscreen)
         onDispose {
-            if (fullscreen) applyPlayerFullscreen(activity, false, dialogWindow)
+            if (fullscreen) applyPlayerFullscreen(activity, false)
         }
     }
 
