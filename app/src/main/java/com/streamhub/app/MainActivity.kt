@@ -247,7 +247,8 @@ fun StreamHubApp() {
         tab = "Home"
     }
 
-    val startYouTubeVideoDownload: (String, String, Int?) -> Unit = { videoId, title, height ->
+    var downloadPick by remember { mutableStateOf<Pair<YoutubeVideo, ResolvedYouTubePlayback>?>(null) }
+    val startYouTubeVideoDownload: (String, String, YouTubeDownloadChoice) -> Unit = { videoId, title, choice ->
         if (youtubeTask != null) {
             Toast.makeText(context, "Tunggu unduhan sebelumnya selesai", Toast.LENGTH_SHORT).show()
         } else {
@@ -258,7 +259,7 @@ fun StreamHubApp() {
                         context = context,
                         videoId = videoId,
                         fallbackTitle = title,
-                        preferredHeight = height,
+                        choice = choice,
                     ) { percent ->
                         scope.launch {
                             val current = youtubeTask
@@ -397,7 +398,19 @@ fun StreamHubApp() {
                     onOpenPlaylist = { playlist -> activePlayback = PlaybackRequest.YouTubePlaylist(playlist) },
                     downloadingVideoId = youtubeTask?.videoId,
                     onDownloadVideo = { video ->
-                        startYouTubeVideoDownload(video.id, video.title, null)
+                        Toast.makeText(context, "Memuat opsi unduhan...", Toast.LENGTH_SHORT).show()
+                        scope.launch {
+                            try {
+                                val playback = withContext(Dispatchers.IO) {
+                                    YouTubeStreamResolver.resolve(video.id)
+                                }
+                                downloadPick = video to playback
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                Toast.makeText(context, youtubePlaybackErrorMessage(error), Toast.LENGTH_LONG).show()
+                            }
+                        }
                     },
                 )
                 "Explore" -> ExploreScreen(
@@ -410,7 +423,7 @@ fun StreamHubApp() {
                     onDownload = { url -> enqueueDownload(context, url) },
                     youtubeTask = youtubeTask,
                     onDownloadYouTubeVideo = { videoId ->
-                        startYouTubeVideoDownload(videoId, "", null)
+                        startYouTubeVideoDownload(videoId, "", YouTubeDownloadChoice.VideoWithAudio())
                     },
                     onDownloadYouTubePlaylist = { url ->
                         startYouTubePlaylistDownload(url)
@@ -424,6 +437,16 @@ fun StreamHubApp() {
                 )
                 else -> SettingsScreen(padding = padding)
             }
+        }
+        downloadPick?.let { (video, playback) ->
+            DownloadOptionsSheet(
+                options = buildYouTubeDownloadOptions(playback),
+                onSelect = { choice ->
+                    downloadPick = null
+                    startYouTubeVideoDownload(video.id, video.title, choice)
+                },
+                onDismiss = { downloadPick = null },
+            )
         }
         activePlayback?.let { request ->
             PlayerDialog(
@@ -1541,6 +1564,8 @@ private fun YouTubePlayerScreen(
     video: YoutubeVideo,
     onClose: () -> Unit,
     onVideoEnded: (() -> Unit)? = null,
+    onNext: (() -> Unit)? = null,
+    onPrevious: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1578,6 +1603,11 @@ private fun YouTubePlayerScreen(
                 }
             })
         }
+    }
+    val nextState = rememberUpdatedState(onNext)
+    val previousState = rememberUpdatedState(onPrevious)
+    val viewPlayer = remember(exoPlayer) {
+        QueuePlayer(exoPlayer, { nextState.value }, { previousState.value })
     }
     DisposableEffect(video.id) {
         onDispose { exoPlayer.release() }
@@ -1812,9 +1842,9 @@ private fun YouTubePlayerScreen(
                 .background(Color.Black),
         ) {
             AndroidView(
-                factory = { ctx -> createPlayerView(ctx).apply { player = exoPlayer } },
+                factory = { ctx -> createPlayerView(ctx).apply { player = viewPlayer } },
                 update = { view ->
-                    if (view.player !== exoPlayer) view.player = exoPlayer
+                    if (view.player !== viewPlayer) view.player = viewPlayer
                     view.useController = !controlsLocked
                     hideBuiltInSettings(view)
                 },
@@ -2322,6 +2352,7 @@ private fun DownloadOptionsSheet(
                                 is YouTubeDownloadChoice.VideoWithAudio -> Icons.Default.Download
                                 is YouTubeDownloadChoice.VideoOnly -> Icons.Default.PlayArrow
                                 is YouTubeDownloadChoice.AudioOnly -> Icons.Default.LibraryMusic
+                                is YouTubeDownloadChoice.Merged -> Icons.Default.Download
                             }
                             Row(
                                 modifier = Modifier
@@ -2705,6 +2736,12 @@ private fun YouTubePlaylistScreen(
                 duration = "",
             ),
             onClose = { currentIndex = null },
+            onNext = currentIndex?.takeIf { it < queue.lastIndex }?.let { index ->
+                { currentIndex = index + 1 }
+            },
+            onPrevious = currentIndex?.takeIf { it > 0 }?.let { index ->
+                { currentIndex = index - 1 }
+            },
             onVideoEnded = {
                 val next = currentIndex?.plus(1)
                 if (next != null && next < queue.size) {

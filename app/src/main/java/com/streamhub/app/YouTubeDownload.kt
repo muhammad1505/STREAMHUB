@@ -98,6 +98,9 @@ internal sealed interface YouTubeDownloadChoice {
     data class VideoWithAudio(val height: Int? = null) : YouTubeDownloadChoice
     data class VideoOnly(val height: Int) : YouTubeDownloadChoice
     data class AudioOnly(val itag: Int? = null) : YouTubeDownloadChoice
+
+    // Video H.264 + audio M4A yang digabung di perangkat (HD bersuara).
+    data class Merged(val height: Int) : YouTubeDownloadChoice
 }
 
 internal data class YouTubeDownloadOption(
@@ -115,6 +118,26 @@ internal data class YouTubeDownloadStream(
 
 internal fun buildYouTubeDownloadOptions(resolved: ResolvedYouTubePlayback): List<YouTubeDownloadOption> {
     val options = ArrayList<YouTubeDownloadOption>()
+    val muxedMax = resolved.muxedStreams.maxOfOrNull { it.height } ?: 0
+    if (resolved.audioStreams.any { it.format?.mimeType == "audio/mp4" }) {
+        resolved.videoOnlyStreams
+            .filter {
+                it.content.orEmpty().isNotBlank() && it.height > muxedMax && it.height <= 1080 &&
+                    it.format?.mimeType == "video/mp4" && it.codec?.startsWith("avc1") != false
+            }
+            .map { it.height }
+            .distinct()
+            .sortedDescending()
+            .forEach { height ->
+                options.add(
+                    YouTubeDownloadOption(
+                        choice = YouTubeDownloadChoice.Merged(height),
+                        label = "${height}p",
+                        detail = "Video + audio • MP4",
+                    ),
+                )
+            }
+    }
     resolved.muxedStreams
         .filter { it.content.orEmpty().isNotBlank() && it.height > 0 }
         .map { it.height }
@@ -191,6 +214,7 @@ internal fun resolveYouTubeDownloadStream(
             fileNameSuffix = "",
         )
     }
+    is YouTubeDownloadChoice.Merged -> throw ExtractionException("Kualitas ini hanya bisa diunduh lewat yt-dlp.")
     is YouTubeDownloadChoice.VideoOnly -> {
         val stream = resolved.videoOnlyStreams.firstOrNull {
             it.height == choice.height && it.content.orEmpty().isNotBlank()
@@ -256,6 +280,8 @@ private fun audioMimeType(extension: String): String =
     if (extension == "webm") "audio/webm" else "audio/mp4"
 
 internal fun ytDlpFormatSelector(choice: YouTubeDownloadChoice): String = when (choice) {
+    is YouTubeDownloadChoice.Merged ->
+        "bestvideo[height<=${choice.height}][vcodec^=avc1][ext=mp4],bestaudio[ext=m4a]"
     is YouTubeDownloadChoice.VideoWithAudio -> {
         val height = choice.height
         if (height != null) {
@@ -282,6 +308,7 @@ private fun ytDlpFileNameSuffix(choice: YouTubeDownloadChoice): String = when (c
     is YouTubeDownloadChoice.VideoWithAudio -> ""
     is YouTubeDownloadChoice.VideoOnly -> "_${choice.height}p_tanpa_suara"
     is YouTubeDownloadChoice.AudioOnly -> "_audio"
+    is YouTubeDownloadChoice.Merged -> "_${choice.height}p"
 }
 
 private fun mimeTypeForFileExtension(extension: String, audioOnly: Boolean): String {
@@ -395,7 +422,8 @@ private suspend fun downloadWithYtDlp(
         request.addOption("--fragment-retries", 10)
         request.addOption("--no-mtime")
         request.addOption("-f", ytDlpFormatSelector(choice))
-        request.addOption("-o", "${tempDir.absolutePath}/media.%(ext)s")
+        val template = if (choice is YouTubeDownloadChoice.Merged) "media.%(format_id)s.%(ext)s" else "media.%(ext)s"
+        request.addOption("-o", "${tempDir.absolutePath}/$template")
         val manifest = File(tempDir, "result.txt")
         request.addCommands(
             listOf("--print-to-file", "after_move:filepath", manifest.absolutePath),
@@ -416,7 +444,11 @@ private suspend fun downloadWithYtDlp(
         if (response.exitCode != 0) {
             throw IOException("yt-dlp gagal mengunduh video.")
         }
-        val downloaded = resolveYtDlpOutput(tempDir, manifest)
+        val downloaded = if (choice is YouTubeDownloadChoice.Merged) {
+            mergeParts(tempDir)
+        } else {
+            resolveYtDlpOutput(tempDir, manifest)
+        }
         val extension = downloaded.extension.lowercase(Locale.US).ifBlank { "mp4" }
         val title = resolvedTitle
             .ifBlank { fallbackTitle }
@@ -545,6 +577,7 @@ internal suspend fun downloadYouTubeVideo(
         throw cancelled
     } catch (error: Throwable) {
         android.util.Log.w("StreamHub", "yt-dlp gagal, pakai pengunduh cadangan", error)
+        if (choice is YouTubeDownloadChoice.Merged) throw IOException("yt-dlp gagal mengunduh video.", error)
         null
     }
     if (ytDlpFileName != null) return@withContext ytDlpFileName

@@ -399,6 +399,7 @@ class YouTubeExtrasTest {
 
         assertEquals(
             listOf(
+                YouTubeDownloadChoice.Merged(1080),
                 YouTubeDownloadChoice.VideoWithAudio(360),
                 YouTubeDownloadChoice.VideoOnly(1080),
                 YouTubeDownloadChoice.AudioOnly(251),
