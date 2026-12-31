@@ -129,14 +129,23 @@ private tailrec fun Context.findComponentActivity(): ComponentActivity? = when (
     else -> null
 }
 
-private fun applyPlayerFullscreen(activity: ComponentActivity?, fullscreen: Boolean) {
+private fun applyPlayerFullscreen(
+    activity: ComponentActivity?,
+    fullscreen: Boolean,
+    dialogWindow: android.view.Window? = null,
+) {
     if (activity == null) return
     activity.requestedOrientation = if (fullscreen) {
         ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
     } else {
         ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     }
-    val window = activity.window
+    val window = dialogWindow ?: activity.window
+    dialogWindow?.setLayout(-1, -1) // MATCH_PARENT
+    if (android.os.Build.VERSION.SDK_INT >= 28) {
+        // 1 = SHORT_EDGES (isi sampai area notch), 0 = bawaan
+        window.attributes = window.attributes.apply { layoutInDisplayCutoutMode = if (fullscreen) 1 else 0 }
+    }
     val controller = WindowCompat.getInsetsController(window, window.decorView)
     if (fullscreen) {
         controller.systemBarsBehavior =
@@ -247,6 +256,14 @@ fun StreamHubApp() {
         tab = "Home"
     }
 
+    val notificationPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) {}
+    LaunchedEffect(DownloadTracker.items.isNotEmpty()) {
+        if (DownloadTracker.items.isNotEmpty() && android.os.Build.VERSION.SDK_INT >= 33) {
+            notificationPermission.launch("android.permission.POST_NOTIFICATIONS")
+        }
+    }
     var downloadPick by remember { mutableStateOf<Pair<YoutubeVideo, ResolvedYouTubePlayback>?>(null) }
     val startYouTubeVideoDownload: (String, String, YouTubeDownloadChoice) -> Unit = { videoId, title, choice ->
         if (youtubeTask != null) {
@@ -364,7 +381,10 @@ fun StreamHubApp() {
         Scaffold(
             containerColor = ColorBackground,
             bottomBar = {
-                BottomBar(selectedTab = tab, onSelect = { tab = it })
+                Column {
+                    if (tab != "Downloads") DownloadMiniBar(onClick = { tab = "Downloads" })
+                    BottomBar(selectedTab = tab, onSelect = { tab = it })
+                }
             },
         ) { padding ->
             when (tab) {
@@ -1034,6 +1054,7 @@ private fun DownloadsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         ScreenHeader("Downloads", "Unduh video YouTube, playlist, atau tautan media HTTPS yang diizinkan")
+        DownloadList()
         FlatPanel {
             Text(
                 text = "Video atau playlist YouTube",
@@ -1582,7 +1603,7 @@ private fun YouTubePlayerScreen(
     var loopVideo by remember(video.id) { mutableStateOf(false) }
     var sleepTimerMinutes by remember(video.id) { mutableStateOf<Int?>(null) }
     var controlsLocked by remember(video.id) { mutableStateOf(false) }
-    var fullscreen by remember(video.id) { mutableStateOf(false) }
+    var fullscreen by remember { mutableStateOf(false) }
     var menuPage by remember(video.id) { mutableStateOf<PlayerMenuPage?>(null) }
     var showDownloadSheet by remember(video.id) { mutableStateOf(false) }
     var comments by remember(video.id) { mutableStateOf(YouTubeCommentsState()) }
@@ -1612,11 +1633,14 @@ private fun YouTubePlayerScreen(
     DisposableEffect(video.id) {
         onDispose { exoPlayer.release() }
     }
+    val dialogWindow = (androidx.compose.ui.platform.LocalView.current.parent
+        as? androidx.compose.ui.window.DialogWindowProvider)?.window
+    androidx.activity.compose.BackHandler(enabled = fullscreen) { fullscreen = false }
     DisposableEffect(video.id, fullscreen) {
         val activity = context.findComponentActivity()
-        applyPlayerFullscreen(activity, fullscreen)
+        applyPlayerFullscreen(activity, fullscreen, dialogWindow)
         onDispose {
-            if (fullscreen) applyPlayerFullscreen(activity, false)
+            if (fullscreen) applyPlayerFullscreen(activity, false, dialogWindow)
         }
     }
 

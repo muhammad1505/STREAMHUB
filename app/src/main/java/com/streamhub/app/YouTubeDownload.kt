@@ -87,11 +87,13 @@ private fun parseQuery(rawQuery: String?): Map<String, String> {
 
 internal fun sanitizeFileName(input: String): String {
     val cleaned = input
+        .replace(Regex("#\\S+|[\\p{So}\\p{Cf}\\uFE0F]"), " ")
         .replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), " ")
         .replace(Regex("\\s+"), " ")
         .trim()
         .trim('.')
-    return cleaned.take(80).ifBlank { "video_youtube" }
+    val short = if (cleaned.length <= 70) cleaned else cleaned.take(70).substringBeforeLast(' ')
+    return short.trim(' ', '-', '_', '.').ifBlank { "video_youtube" }
 }
 
 internal sealed interface YouTubeDownloadChoice {
@@ -454,7 +456,7 @@ private suspend fun downloadWithYtDlp(
             .ifBlank { fallbackTitle }
             .ifBlank { "video_$videoId" }
         val fileName =
-            "${sanitizeFileName(title)}_$videoId${ytDlpFileNameSuffix(choice)}.$extension"
+            "${sanitizeFileName(title)}${qualityLabel(ytDlpFileNameSuffix(choice))}.$extension"
         val mimeType = mimeTypeForFileExtension(extension, choice is YouTubeDownloadChoice.AudioOnly)
         copyFileToMediaStore(context, downloaded, fileName, mimeType, onProgress)
         onProgress(100)
@@ -548,8 +550,35 @@ private suspend fun copyFileToMediaStore(
 // Downloads the selected YouTube stream into Downloads/STREAMHUB through
 // MediaStore. Video-only and audio-only choices are saved as separate files;
 // yt-dlp is the primary engine and the native stream downloader is the fallback.
+private fun qualityLabel(suffix: String): String =
+    suffix.trim('_').replace('_', ' ').let { if (it.isBlank()) "" else " ($it)" }
+
+// Semua unduhan lewat sini supaya tercatat di daftar dan notifikasi.
 @UnstableApi
 internal suspend fun downloadYouTubeVideo(
+    context: Context,
+    videoId: String,
+    fallbackTitle: String,
+    preferredHeight: Int? = null,
+    choice: YouTubeDownloadChoice = YouTubeDownloadChoice.VideoWithAudio(preferredHeight),
+    onProgress: (Int) -> Unit = {},
+): String {
+    val id = DownloadTracker.start(context.applicationContext, fallbackTitle.ifBlank { videoId })
+    var fileName: String? = null
+    try {
+        val saved = downloadYouTubeVideoFile(context, videoId, fallbackTitle, preferredHeight, choice) { percent ->
+            DownloadTracker.progress(id, percent)
+            onProgress(percent)
+        }
+        fileName = saved
+        return saved
+    } finally {
+        DownloadTracker.finish(id, fileName)
+    }
+}
+
+@UnstableApi
+private suspend fun downloadYouTubeVideoFile(
     context: Context,
     videoId: String,
     fallbackTitle: String,
@@ -599,7 +628,7 @@ private suspend fun downloadWithNativeStream(
 
     val title = resolved.title.ifBlank { fallbackTitle }.ifBlank { "video_$videoId" }
     val fileName =
-        "${sanitizeFileName(title)}_$videoId${target.fileNameSuffix}.${target.extension}"
+        "${sanitizeFileName(title)}${qualityLabel(target.fileNameSuffix)}.${target.extension}"
     val mimeType = target.mimeType
 
     val resolver = context.applicationContext.contentResolver
