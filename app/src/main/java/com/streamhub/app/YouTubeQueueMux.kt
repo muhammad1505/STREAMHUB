@@ -14,24 +14,24 @@ import java.nio.ByteBuffer
 @UnstableApi
 internal class QueuePlayer(
     player: Player,
-    private val next: () -> (() -> Unit)?,
-    private val previous: () -> (() -> Unit)?,
+    private val nextAction: () -> (() -> Unit)?,
+    private val previousAction: () -> (() -> Unit)?,
 ) : ForwardingPlayer(player) {
     override fun getAvailableCommands(): Player.Commands = super.getAvailableCommands()
         .buildUpon()
-        .addIf(Player.COMMAND_SEEK_TO_NEXT, next() != null)
-        .addIf(Player.COMMAND_SEEK_TO_PREVIOUS, previous() != null)
+        .addIf(Player.COMMAND_SEEK_TO_NEXT, nextAction() != null)
+        .addIf(Player.COMMAND_SEEK_TO_PREVIOUS, previousAction() != null)
         .build()
 
     override fun isCommandAvailable(command: Int): Boolean =
         getAvailableCommands().contains(command)
 
     override fun seekToNext() {
-        next()?.invoke() ?: super.seekToNext()
+        nextAction()?.invoke() ?: super.seekToNext()
     }
 
     override fun seekToPrevious() {
-        previous()?.invoke() ?: super.seekToPrevious()
+        previousAction()?.invoke() ?: super.seekToPrevious()
     }
 }
 
