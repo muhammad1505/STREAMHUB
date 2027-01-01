@@ -399,17 +399,17 @@ class YouTubeExtrasTest {
 
         assertEquals(
             listOf(
-                YouTubeDownloadChoice.Merged(1080),
-                YouTubeDownloadChoice.VideoWithAudio(360),
-                YouTubeDownloadChoice.VideoOnly(1080),
-                YouTubeDownloadChoice.AudioOnly(251),
-                YouTubeDownloadChoice.AudioOnly(140),
+                YouTubeDownloadChoice.Merged(1080, YouTubeVideoFormat.H264, 137, 140),
+                YouTubeDownloadChoice.VideoWithAudio(360, 18),
+                YouTubeDownloadChoice.VideoOnly(1080, 137),
+                YouTubeDownloadChoice.AudioOnly(251, "webm", 160),
+                YouTubeDownloadChoice.AudioOnly(140, "m4a", 128),
             ),
             options.map { it.choice },
         )
-        assertEquals("Video + audio • MP4", options.first().detail)
+        assertEquals("Video + audio • MP4 (H.264)", options.first().detail)
         assertTrue(options.any { it.label == "1080p" && it.detail.contains("tanpa suara") })
-        assertTrue(options.any { it.label == "160 kbps" && it.detail == "Audio saja • WEBM" })
+        assertTrue(options.any { it.label == "160 kbps" && it.detail == "Audio saja • WEBM (Opus)" })
 
         val muxed = resolveYouTubeDownloadStream(
             resolved,
@@ -433,5 +433,65 @@ class YouTubeExtrasTest {
         assertEquals("https://example.test/audio160", audio.url)
         assertEquals("webm", audio.extension)
         assertEquals("_audio_160kbps", audio.fileNameSuffix)
+    }
+
+    private fun videoJson(itag: Int, mime: String, codec: String, width: Int, height: Int, label: String) =
+        """{"itag":$itag,"url":"https://example.test/$itag","mimeType":"$mime; codecs=\"$codec\"",
+            "bitrate":1000000,"width":$width,"height":$height,"qualityLabel":"$label"}"""
+
+    private fun audioJson(itag: Int, mime: String, codec: String, bitrate: Int) =
+        """{"itag":$itag,"url":"https://example.test/$itag","mimeType":"$mime; codecs=\"$codec\"",
+            "bitrate":$bitrate}"""
+
+    private fun adaptive(vararg formats: String) = parseIosProducerPlayerResponse(
+        """{"playabilityStatus":{"status":"OK"},
+            "streamingData":{"adaptiveFormats":[${formats.joinToString(",")}]}}""",
+    )
+
+    @Test
+    fun portraitVideoUsesYouTubeQualityInsteadOfPixelHeight() {
+        val resolved = adaptive(
+            videoJson(137, "video/mp4", "avc1.640028", 1080, 1920, "1080p"),
+            audioJson(140, "audio/mp4", "mp4a.40.2", 128000),
+        )
+
+        assertEquals(listOf(1080), availableQualityHeights(resolved))
+        assertEquals("1080p", buildYouTubeDownloadOptions(resolved).first().label)
+    }
+
+    @Test
+    fun quickQualityFollowsWhatTheVideoProvides() {
+        val resolved = adaptive(
+            videoJson(135, "video/mp4", "avc1.4d401e", 854, 480, "480p"),
+            videoJson(133, "video/mp4", "avc1.4d4015", 426, 240, "240p"),
+            audioJson(140, "audio/mp4", "mp4a.40.2", 128000),
+        )
+        val best = YouTubeDownloadChoice.Merged(480, YouTubeVideoFormat.H264, 135, 140)
+
+        assertEquals(best, adaptDownloadChoice(resolved, YouTubeDownloadChoice.Merged(1080)))
+        assertEquals(best, adaptDownloadChoice(resolved, YouTubeDownloadChoice.VideoWithAudio()))
+        assertEquals(
+            YouTubeDownloadChoice.Merged(240, YouTubeVideoFormat.H264, 133, 140),
+            adaptDownloadChoice(resolved, YouTubeDownloadChoice.Merged(144)),
+        )
+    }
+
+    @Test
+    fun highResolutionVp9MergesWithOpusIntoWebm() {
+        val resolved = adaptive(
+            videoJson(313, "video/webm", "vp9", 3840, 2160, "2160p"),
+            videoJson(248, "video/webm", "vp9", 1920, 1080, "1080p"),
+            audioJson(251, "audio/webm", "opus", 160000),
+        )
+        val choice = YouTubeDownloadChoice.Merged(2160, YouTubeVideoFormat.VP9, 313, 251)
+
+        assertEquals(choice, buildYouTubeDownloadOptions(resolved).first().choice)
+        assertEquals(
+            "313/bestvideo[vcodec^=vp][ext=webm][format_note^=2160p]," +
+                "251/bestaudio[format_id^=251-]/bestaudio[ext=webm]",
+            ytDlpFormatSelector(choice),
+        )
+        assertNull(ytDlpSortOrder(choice))
+        assertEquals("res:720", ytDlpSortOrder(YouTubeDownloadChoice.Merged(720)))
     }
 }

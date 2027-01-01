@@ -289,13 +289,25 @@ internal fun cleanYouTubeDescription(raw: String): String {
         .trim()
 }
 
+// Angka "p" versi YouTube. Tinggi piksel tidak bisa dipakai langsung: video
+// vertikal 1080p tingginya 1920 dan video lebar 1080p bisa hanya 800.
+internal fun youtubeQuality(stream: VideoStream): Int =
+    youtubeQuality(stream.getResolution().orEmpty(), stream.width, stream.height)
+
+internal fun youtubeQuality(label: String, width: Int, height: Int): Int {
+    val shortSide = if (width > 0 && height > 0) minOf(width, height) else height
+    val labelled = label.takeWhile { it.isDigit() }.toIntOrNull() ?: return shortSide
+    // itag 272 dipakai untuk 2160p maupun 4320p.
+    return if (shortSide > labelled * 3 / 2) shortSide else labelled
+}
+
 internal fun VideoStream.toTrackOption(): TrackOption = TrackOption(
     url = content.orEmpty(),
     itag = itag,
     mimeType = format?.mimeType.orEmpty(),
     codec = codec,
     bitrate = bitrate,
-    height = height,
+    height = youtubeQuality(this),
     videoOnly = isVideoOnly,
 )
 

@@ -4,6 +4,7 @@ import kotlinx.coroutines.sync.withPermit
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.media3.common.C
@@ -18,6 +19,9 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.exceptions.ExtractionException
+import org.schabi.newpipe.extractor.stream.AudioStream
+import org.schabi.newpipe.extractor.stream.AudioTrackType
+import org.schabi.newpipe.extractor.stream.VideoStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -97,13 +101,36 @@ internal fun sanitizeFileName(input: String): String {
     return short.trim(' ', '-', '_', '.').ifBlank { "video_youtube" }
 }
 
-internal sealed interface YouTubeDownloadChoice {
-    data class VideoWithAudio(val height: Int? = null) : YouTubeDownloadChoice
-    data class VideoOnly(val height: Int) : YouTubeDownloadChoice
-    data class AudioOnly(val itag: Int? = null) : YouTubeDownloadChoice
+// Kombinasi codec dan kontainer yang disediakan YouTube.
+internal enum class YouTubeVideoFormat(val extension: String, val codecName: String, val codecPrefix: String) {
+    H264("mp4", "H.264", "avc1"),
+    VP9("webm", "VP9", "vp"),
+    AV1("mp4", "AV1", "av01"),
+}
 
-    // Video H.264 + audio M4A yang digabung di perangkat (HD bersuara).
-    data class Merged(val height: Int) : YouTubeDownloadChoice
+// height = angka "p" YouTube. itag terisi bila pilihan berasal dari daftar
+// format video itu sendiri; kosong berarti baru preferensi (kualitas cepat).
+internal sealed interface YouTubeDownloadChoice {
+    data class VideoWithAudio(val height: Int? = null, val itag: Int? = null) : YouTubeDownloadChoice
+    data class VideoOnly(
+        val height: Int,
+        val itag: Int? = null,
+        val format: YouTubeVideoFormat = YouTubeVideoFormat.H264,
+    ) : YouTubeDownloadChoice
+    data class AudioOnly(
+        val itag: Int? = null,
+        val extension: String? = null,
+        val kbps: Int = 0,
+    ) : YouTubeDownloadChoice
+
+    // Video-only + audio yang digabung di perangkat: H.264/AV1 + AAC menjadi
+    // MP4, VP9 + Opus menjadi WebM.
+    data class Merged(
+        val height: Int,
+        val format: YouTubeVideoFormat = YouTubeVideoFormat.H264,
+        val videoItag: Int? = null,
+        val audioItag: Int? = null,
+    ) : YouTubeDownloadChoice
 }
 
 internal data class YouTubeDownloadOption(
@@ -119,81 +146,176 @@ internal data class YouTubeDownloadStream(
     val fileNameSuffix: String,
 )
 
-internal fun buildYouTubeDownloadOptions(resolved: ResolvedYouTubePlayback): List<YouTubeDownloadOption> {
-    val options = ArrayList<YouTubeDownloadOption>()
-    val muxedMax = resolved.muxedStreams.maxOfOrNull { it.height } ?: 0
-    if (resolved.audioStreams.any { it.format?.mimeType == "audio/mp4" }) {
-        resolved.videoOnlyStreams
-            .filter {
-                it.content.orEmpty().isNotBlank() && it.height > muxedMax && it.height <= 1080 &&
-                    it.format?.mimeType == "video/mp4" && it.codec?.startsWith("avc1") != false
-            }
-            .map { it.height }
-            .distinct()
-            .sortedDescending()
-            .forEach { height ->
-                options.add(
-                    YouTubeDownloadOption(
-                        choice = YouTubeDownloadChoice.Merged(height),
-                        label = "${height}p",
-                        detail = "Video + audio • MP4",
-                    ),
-                )
-            }
+private data class VideoVariant(
+    val quality: Int,
+    val format: YouTubeVideoFormat,
+    val itag: Int,
+    val fps: Int,
+    val bitrate: Int,
+)
+
+private fun videoFormatOf(stream: VideoStream): YouTubeVideoFormat? {
+    val codec = stream.codec.orEmpty().lowercase(Locale.US)
+    return when (stream.format?.mimeType) {
+        "video/webm" -> YouTubeVideoFormat.VP9.takeIf { codec.isEmpty() || codec.startsWith("vp") }
+        "video/mp4" -> when {
+            codec.isEmpty() || codec.startsWith("avc1") -> YouTubeVideoFormat.H264
+            codec.startsWith("av01") -> YouTubeVideoFormat.AV1
+            else -> null
+        }
+        else -> null
     }
-    resolved.muxedStreams
-        .filter { it.content.orEmpty().isNotBlank() && it.height > 0 }
-        .map { it.height }
+}
+
+// Satu stream terbaik untuk tiap pasangan kualitas + format yang benar-benar ada.
+private fun videoVariants(streams: List<VideoStream>): List<VideoVariant> = streams
+    .filter { it.content.orEmpty().isNotBlank() }
+    .mapNotNull { stream ->
+        val format = videoFormatOf(stream) ?: return@mapNotNull null
+        val quality = youtubeQuality(stream)
+        if (quality <= 0) {
+            null
+        } else {
+            VideoVariant(quality, format, stream.itag, stream.fps, stream.bitrate)
+        }
+    }
+    .groupBy { it.quality to it.format }
+    .map { (_, same) -> same.maxWith(compareBy<VideoVariant> { it.fps }.thenBy { it.bitrate }) }
+    .sortedWith(compareByDescending<VideoVariant> { it.quality }.thenBy { it.format.ordinal })
+
+// Bitrate tertinggi dulu. Untuk video ber-sulih suara, trek asli yang dipakai.
+private fun audioTracks(streams: List<AudioStream>): List<AudioStream> = streams
+    .filter { it.content.orEmpty().isNotBlank() }
+    .sortedWith(
+        compareByDescending<AudioStream> {
+            it.audioTrackType == null || it.audioTrackType == AudioTrackType.ORIGINAL
+        }.thenByDescending { it.bitrate },
+    )
+    .distinctBy { it.itag }
+    .sortedByDescending { it.bitrate }
+
+private fun qualityText(quality: Int, fps: Int): String =
+    if (fps > 30) "${quality}p$fps" else "${quality}p"
+
+private fun videoWithAudioOptions(
+    resolved: ResolvedYouTubePlayback,
+    variants: List<VideoVariant>,
+    audio: List<AudioStream>,
+    canMuxAv1: Boolean,
+): List<YouTubeDownloadOption> {
+    val muxed = resolved.muxedStreams
+        .filter { it.content.orEmpty().isNotBlank() && youtubeQuality(it) > 0 }
+    val m4a = audio.firstOrNull { it.format?.mimeType == "audio/mp4" }
+    val webmAudio = audio.firstOrNull { it.format?.mimeType == "audio/webm" }
+    val qualities = (muxed.map { youtubeQuality(it) } + variants.map { it.quality })
         .distinct()
         .sortedDescending()
-        .forEach { height ->
-            val stream = resolved.muxedStreams.firstOrNull {
-                it.height == height && it.content.orEmpty().isNotBlank()
-            }
-            val extension = videoExtensionFor(stream?.format?.mimeType.orEmpty())
-            options.add(
+    val options = ArrayList<YouTubeDownloadOption>()
+    for (quality in qualities) {
+        val here = ArrayList<YouTubeDownloadOption>()
+        val muxedHere = muxed.filter { youtubeQuality(it) == quality }
+
+        fun addMuxed(stream: VideoStream) {
+            val extension = videoExtensionFor(stream.format?.mimeType.orEmpty())
+            here.add(
                 YouTubeDownloadOption(
-                    choice = YouTubeDownloadChoice.VideoWithAudio(height),
-                    label = "${height}p",
+                    choice = YouTubeDownloadChoice.VideoWithAudio(quality, stream.itag),
+                    label = qualityText(quality, stream.fps),
                     detail = "Video + audio • ${extension.uppercase(Locale.US)}",
                 ),
             )
         }
-    resolved.videoOnlyStreams
-        .filter { it.content.orEmpty().isNotBlank() && it.height > 0 }
-        .map { it.height }
-        .distinct()
-        .sortedDescending()
-        .forEach { height ->
-            val stream = resolved.videoOnlyStreams.firstOrNull {
-                it.height == height && it.content.orEmpty().isNotBlank()
-            }
-            val extension = videoExtensionFor(stream?.format?.mimeType.orEmpty())
-            options.add(
+
+        fun addMerged(format: YouTubeVideoFormat, track: AudioStream?) {
+            val video = variants.firstOrNull { it.quality == quality && it.format == format } ?: return
+            if (track == null) return
+            here.add(
                 YouTubeDownloadOption(
-                    choice = YouTubeDownloadChoice.VideoOnly(height),
-                    label = "${height}p",
-                    detail = "Video saja tanpa suara • ${extension.uppercase(Locale.US)}",
+                    choice = YouTubeDownloadChoice.Merged(quality, format, video.itag, track.itag),
+                    label = qualityText(quality, video.fps),
+                    detail = "Video + audio • ${format.extension.uppercase(Locale.US)} (${format.codecName})",
                 ),
             )
         }
-    resolved.audioStreams
-        .filter { it.content.orEmpty().isNotBlank() }
-        .distinctBy { it.itag }
-        .sortedByDescending { it.bitrate }
-        .take(8)
-        .forEach { stream ->
-            val kbps = stream.bitrate / 1000
-            val extension = audioExtensionFor(stream.format?.mimeType.orEmpty())
-            options.add(
-                YouTubeDownloadOption(
-                    choice = YouTubeDownloadChoice.AudioOnly(stream.itag),
-                    label = if (kbps > 0) "$kbps kbps" else "Audio",
-                    detail = "Audio saja • ${extension.uppercase(Locale.US)}",
-                ),
-            )
-        }
+
+        // Stream gabungan bawaan YouTube didahulukan karena tidak perlu digabung.
+        val muxedMp4 = muxedHere.firstOrNull { it.format?.mimeType == "video/mp4" }
+        if (muxedMp4 != null) addMuxed(muxedMp4) else addMerged(YouTubeVideoFormat.H264, m4a)
+        val muxedWebm = muxedHere.firstOrNull { it.format?.mimeType == "video/webm" }
+        if (muxedWebm != null) addMuxed(muxedWebm) else addMerged(YouTubeVideoFormat.VP9, webmAudio)
+        // AV1 hanya bila tidak ada format lain di kualitas ini (MediaMuxer Android 14+).
+        if (here.isEmpty() && canMuxAv1) addMerged(YouTubeVideoFormat.AV1, m4a)
+        if (here.isEmpty()) muxedHere.firstOrNull()?.let { addMuxed(it) }
+        options.addAll(here)
+    }
     return options
+}
+
+// Daftar pilihan dibangun dari stream milik video ini saja, jadi kualitas yang
+// tidak disediakan video tidak pernah muncul.
+internal fun buildYouTubeDownloadOptions(
+    resolved: ResolvedYouTubePlayback,
+    canMuxAv1: Boolean = Build.VERSION.SDK_INT >= 34,
+): List<YouTubeDownloadOption> {
+    val variants = videoVariants(resolved.videoOnlyStreams)
+    val audio = audioTracks(resolved.audioStreams)
+    val options = ArrayList<YouTubeDownloadOption>()
+    options.addAll(videoWithAudioOptions(resolved, variants, audio, canMuxAv1))
+    variants.forEach { video ->
+        options.add(
+            YouTubeDownloadOption(
+                choice = YouTubeDownloadChoice.VideoOnly(video.quality, video.itag, video.format),
+                label = qualityText(video.quality, video.fps),
+                detail = "Video saja tanpa suara • " +
+                    "${video.format.extension.uppercase(Locale.US)} (${video.format.codecName})",
+            ),
+        )
+    }
+    audio.forEach { stream ->
+        val kbps = (if (stream.bitrate > 0) stream.bitrate / 1000 else stream.averageBitrate)
+            .coerceAtLeast(0)
+        val extension = audioExtensionFor(stream.format?.mimeType.orEmpty())
+        val codec = if (extension == "m4a") "AAC" else "Opus"
+        options.add(
+            YouTubeDownloadOption(
+                choice = YouTubeDownloadChoice.AudioOnly(stream.itag, extension, kbps),
+                label = if (kbps > 0) "$kbps kbps" else "Audio",
+                detail = "Audio saja • ${extension.uppercase(Locale.US)} ($codec)",
+            ),
+        )
+    }
+    return options
+}
+
+// "Kualitas cepat" hanya batas atas. Yang dipakai adalah kualitas tertinggi milik
+// video ini yang tidak melewati batas, atau yang terdekat di atasnya.
+internal fun adaptDownloadChoice(
+    resolved: ResolvedYouTubePlayback,
+    choice: YouTubeDownloadChoice,
+    canMuxAv1: Boolean = Build.VERSION.SDK_INT >= 34,
+): YouTubeDownloadChoice {
+    val limit = when {
+        choice is YouTubeDownloadChoice.Merged && choice.videoItag == null -> choice.height
+        choice is YouTubeDownloadChoice.VideoWithAudio && choice.itag == null -> choice.height ?: 1080
+        choice is YouTubeDownloadChoice.AudioOnly && choice.itag == null -> {
+            val audio = buildYouTubeDownloadOptions(resolved, canMuxAv1)
+                .map { it.choice }
+                .filterIsInstance<YouTubeDownloadChoice.AudioOnly>()
+            return audio.firstOrNull { it.extension == "m4a" } ?: audio.firstOrNull() ?: choice
+        }
+        else -> return choice
+    }
+    val candidates = buildYouTubeDownloadOptions(resolved, canMuxAv1).mapNotNull { option ->
+        when (val candidate = option.choice) {
+            is YouTubeDownloadChoice.Merged -> candidate.height to candidate
+            is YouTubeDownloadChoice.VideoWithAudio -> candidate.height?.let { it to candidate }
+            else -> null
+        }
+    }
+    val qualities = candidates.map { it.first }
+    val target = qualities.filter { it <= limit }.maxOrNull() ?: qualities.minOrNull() ?: return choice
+    // Daftar sudah menaruh MP4 lebih dulu di tiap kualitas.
+    return candidates.first { it.first == target }.second
 }
 
 internal fun resolveYouTubeDownloadStream(
@@ -201,8 +323,10 @@ internal fun resolveYouTubeDownloadStream(
     choice: YouTubeDownloadChoice,
 ): YouTubeDownloadStream = when (choice) {
     is YouTubeDownloadChoice.VideoWithAudio -> {
-        val selected = choice.height
-            ?.let { height -> selectYouTubeStreams(resolved, height).muxed }
+        val selected = resolved.muxedStreams.firstOrNull {
+            it.itag == choice.itag && it.content.orEmpty().isNotBlank()
+        }
+            ?: choice.height?.let { height -> selectYouTubeStreams(resolved, height).muxed }
             ?: selectYouTubeStreams(resolved, null).muxed
             ?: throw ExtractionException(
                 "Video ini tidak punya stream gabungan audio dan video untuk diunduh.",
@@ -214,16 +338,17 @@ internal fun resolveYouTubeDownloadStream(
             url = url,
             extension = extension,
             mimeType = videoMimeType(extension),
-            fileNameSuffix = "",
+            fileNameSuffix = youtubeQuality(selected).let { if (it > 0) "_${it}p" else "" },
         )
     }
     is YouTubeDownloadChoice.Merged -> throw ExtractionException("Kualitas ini hanya bisa diunduh lewat yt-dlp.")
     is YouTubeDownloadChoice.VideoOnly -> {
-        val stream = resolved.videoOnlyStreams.firstOrNull {
-            it.height == choice.height && it.content.orEmpty().isNotBlank()
-        } ?: resolved.videoOnlyStreams
-            .filter { it.content.orEmpty().isNotBlank() }
-            .maxByOrNull { it.height }
+        val usable = resolved.videoOnlyStreams.filter { it.content.orEmpty().isNotBlank() }
+        // Tidak diam-diam ganti ke kualitas lain: nama file harus sesuai isinya.
+        val stream = usable.firstOrNull { it.itag == choice.itag }
+            ?: usable.firstOrNull {
+                youtubeQuality(it) == choice.height && videoFormatOf(it) == choice.format
+            }
             ?: throw ExtractionException("Kualitas video ini tidak tersedia untuk diunduh.")
         val url = stream.content.orEmpty().trim()
         if (url.isEmpty()) throw ExtractionException("URL stream YouTube kosong.")
@@ -232,18 +357,15 @@ internal fun resolveYouTubeDownloadStream(
             url = url,
             extension = extension,
             mimeType = videoMimeType(extension),
-            fileNameSuffix = "_${choice.height}p_tanpa_suara",
+            fileNameSuffix = ytDlpFileNameSuffix(choice),
         )
     }
     is YouTubeDownloadChoice.AudioOnly -> {
+        val tracks = audioTracks(resolved.audioStreams)
         val stream = if (choice.itag != null) {
-            resolved.audioStreams.firstOrNull {
-                it.itag == choice.itag && it.content.orEmpty().isNotBlank()
-            }
+            tracks.firstOrNull { it.itag == choice.itag }
         } else {
-            resolved.audioStreams
-                .filter { it.content.orEmpty().isNotBlank() }
-                .maxByOrNull { it.bitrate }
+            tracks.firstOrNull()
         } ?: throw ExtractionException("Audio untuk video ini tidak tersedia untuk diunduh.")
         val url = stream.content.orEmpty().trim()
         if (url.isEmpty()) throw ExtractionException("URL stream YouTube kosong.")
@@ -282,37 +404,73 @@ private fun videoMimeType(extension: String): String = when (extension) {
 private fun audioMimeType(extension: String): String =
     if (extension == "webm") "audio/webm" else "audio/mp4"
 
+// Id format yt-dlp sama dengan itag. Cadangannya tetap di kualitas dan codec
+// yang sama (format_note = label "1080p"), bukan turun diam-diam.
 internal fun ytDlpFormatSelector(choice: YouTubeDownloadChoice): String = when (choice) {
-    is YouTubeDownloadChoice.Merged ->
-        "bestvideo[height<=${choice.height}][vcodec^=avc1][ext=mp4],bestaudio[ext=m4a]"
+    is YouTubeDownloadChoice.Merged -> {
+        val format = choice.format
+        val anyVideo = "bestvideo[vcodec^=${format.codecPrefix}][ext=${format.extension}]"
+        val video = choice.videoItag
+            ?.let { "$it/$anyVideo[format_note^=${choice.height}p]" }
+            ?: anyVideo
+        val anyAudio = "bestaudio[ext=${if (format == YouTubeVideoFormat.VP9) "webm" else "m4a"}]"
+        val audio = choice.audioItag
+            ?.let { "$it/bestaudio[format_id^=$it-]/$anyAudio" }
+            ?: anyAudio
+        "$video,$audio"
+    }
     is YouTubeDownloadChoice.VideoWithAudio -> {
         val height = choice.height
-        if (height != null) {
-            "best[height<=$height][ext=mp4]/best[height<=$height]/best[ext=mp4]/best"
-        } else {
-            "best[ext=mp4]/best"
+        val itag = choice.itag
+        when {
+            itag != null && height != null -> "$itag/best[format_note^=${height}p]"
+            height != null -> "best[height<=$height][ext=mp4]/best[height<=$height]/best[ext=mp4]/best"
+            else -> "best[ext=mp4]/best"
         }
     }
     is YouTubeDownloadChoice.VideoOnly -> {
         val height = choice.height
-        "bestvideo[height<=$height][ext=mp4]/bestvideo[height<=$height]/bestvideo"
+        val format = choice.format
+        if (choice.itag != null) {
+            "${choice.itag}/bestvideo[format_note^=${height}p]" +
+                "[vcodec^=${format.codecPrefix}][ext=${format.extension}]"
+        } else {
+            "bestvideo[height<=$height][ext=mp4]/bestvideo[height<=$height]/bestvideo"
+        }
     }
     is YouTubeDownloadChoice.AudioOnly -> {
         val itag = choice.itag
-        if (itag != null) {
-            "bestaudio[format_id=$itag]/bestaudio[ext=m4a]/bestaudio"
-        } else {
-            "bestaudio[ext=m4a]/bestaudio"
+        when {
+            itag == null -> "bestaudio[ext=m4a]/bestaudio"
+            choice.extension != null ->
+                "$itag/bestaudio[format_id^=$itag-]/bestaudio[ext=${choice.extension}]"
+            else -> "bestaudio[format_id=$itag]/bestaudio[ext=m4a]/bestaudio"
         }
     }
 }
 
-private fun ytDlpFileNameSuffix(choice: YouTubeDownloadChoice): String = when (choice) {
-    is YouTubeDownloadChoice.VideoWithAudio -> ""
-    is YouTubeDownloadChoice.VideoOnly -> "_${choice.height}p_tanpa_suara"
-    is YouTubeDownloadChoice.AudioOnly -> "_audio"
-    is YouTubeDownloadChoice.Merged -> "_${choice.height}p"
+// Preferensi tanpa daftar format (NewPipe gagal): "res" milik yt-dlp memakai sisi
+// terpendek, sehingga video vertikal pun benar.
+internal fun ytDlpSortOrder(choice: YouTubeDownloadChoice): String? =
+    if (choice is YouTubeDownloadChoice.Merged && choice.videoItag == null) {
+        "res:${choice.height}"
+    } else {
+        null
+    }
+
+internal fun ytDlpFileNameSuffix(choice: YouTubeDownloadChoice): String = when (choice) {
+    is YouTubeDownloadChoice.VideoWithAudio -> choice.height?.let { "_${it}p" }.orEmpty()
+    is YouTubeDownloadChoice.VideoOnly ->
+        "_${choice.height}p${av1Suffix(choice.format)}_tanpa_suara"
+    is YouTubeDownloadChoice.AudioOnly ->
+        if (choice.kbps > 0) "_audio_${choice.kbps}kbps" else "_audio"
+    // Tanpa itag, kualitas hasil unduhan belum pasti sehingga tidak ditulis.
+    is YouTubeDownloadChoice.Merged ->
+        if (choice.videoItag != null) "_${choice.height}p${av1Suffix(choice.format)}" else ""
 }
+
+private fun av1Suffix(format: YouTubeVideoFormat): String =
+    if (format == YouTubeVideoFormat.AV1) "_AV1" else ""
 
 private fun mimeTypeForFileExtension(extension: String, audioOnly: Boolean): String {
     val lower = extension.lowercase(Locale.US)
@@ -425,6 +583,7 @@ private suspend fun downloadWithYtDlp(
         request.addOption("--fragment-retries", 10)
         request.addOption("--no-mtime")
         request.addOption("-f", ytDlpFormatSelector(choice))
+        ytDlpSortOrder(choice)?.let { request.addOption("-S", it) }
         val template = if (choice is YouTubeDownloadChoice.Merged) "media.%(format_id)s.%(ext)s" else "media.%(ext)s"
         request.addOption("-o", "${tempDir.absolutePath}/$template")
         val manifest = File(tempDir, "result.txt")
@@ -596,25 +755,36 @@ private suspend fun downloadYouTubeVideoFile(
     } catch (_: Throwable) {
         null
     }
+    val adapted = resolved?.let { adaptDownloadChoice(it, choice) } ?: choice
     val ytDlpFileName = try {
         downloadWithYtDlp(
             context = context,
             videoId = videoId,
             fallbackTitle = fallbackTitle,
             resolvedTitle = resolved?.title.orEmpty(),
-            choice = choice,
+            choice = adapted,
             onProgress = onProgress,
         )
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (error: Throwable) {
         android.util.Log.w("StreamHub", "yt-dlp gagal, pakai pengunduh cadangan", error)
-        if (choice is YouTubeDownloadChoice.Merged) throw IOException("yt-dlp gagal mengunduh video.", error)
+        // Pilihan dari daftar tidak boleh diganti diam-diam. Preferensi (kualitas
+        // cepat) boleh turun ke stream gabungan; nama file memuat kualitas aslinya.
+        if (choice is YouTubeDownloadChoice.Merged && choice.videoItag != null) {
+            throw IOException("yt-dlp gagal mengunduh video.", error)
+        }
         null
     }
     if (ytDlpFileName != null) return@withContext ytDlpFileName
     val actualResolved = resolved ?: YouTubeStreamResolver.resolve(videoId)
-    downloadWithNativeStream(context, videoId, fallbackTitle, actualResolved, choice, onProgress)
+    // Pengunduh cadangan tidak bisa menggabungkan video dan audio.
+    val fallbackChoice = when (adapted) {
+        is YouTubeDownloadChoice.Merged -> YouTubeDownloadChoice.VideoWithAudio()
+        is YouTubeDownloadChoice.AudioOnly -> adaptDownloadChoice(actualResolved, adapted)
+        else -> adapted
+    }
+    downloadWithNativeStream(context, videoId, fallbackTitle, actualResolved, fallbackChoice, onProgress)
 }
 
 @UnstableApi

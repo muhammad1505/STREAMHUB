@@ -44,10 +44,14 @@ internal object AppSettings {
         input.replace(Regex("[^A-Za-z0-9 _-]"), "").trim().take(40).ifBlank { "STREAMHUB" }
 
     fun defaultChoice(): YouTubeDownloadChoice = when (quality) {
+        "2160p" -> YouTubeDownloadChoice.Merged(2160)
+        "1440p" -> YouTubeDownloadChoice.Merged(1440)
         "1080p" -> YouTubeDownloadChoice.Merged(1080)
         "720p" -> YouTubeDownloadChoice.Merged(720)
         "480p" -> YouTubeDownloadChoice.Merged(480)
         "360p" -> YouTubeDownloadChoice.VideoWithAudio(360)
+        "240p" -> YouTubeDownloadChoice.Merged(240)
+        "144p" -> YouTubeDownloadChoice.Merged(144)
         "Audio" -> YouTubeDownloadChoice.AudioOnly()
         else -> YouTubeDownloadChoice.VideoWithAudio()
     }

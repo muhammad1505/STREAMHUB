@@ -357,8 +357,8 @@ internal fun SettingsScreen(padding: PaddingValues) {
                 IconButton(onClick = { setParallel(AppSettings.parallel + 1) }) { Icon(Icons.Default.Add, "Tambah") }
             }
             HorizontalDivider()
-            SettingLine(Icons.Default.HighQuality, "Kualitas cepat", "Untuk tautan dan playlist")
-            Choices(listOf("Otomatis", "1080p", "720p", "480p", "360p", "Audio"), AppSettings.quality) {
+            SettingLine(Icons.Default.HighQuality, "Kualitas cepat", "Tautan & playlist; mengikuti yang tersedia di video")
+            Choices(listOf("Otomatis", "2160p", "1440p", "1080p", "720p", "480p", "360p", "240p", "144p", "Audio"), AppSettings.quality) {
                 AppSettings.quality = it
                 AppSettings.save()
             }

@@ -1558,7 +1558,14 @@ private fun YouTubePlayerScreen(
             }
         }
         val availableSubtitles = resolved?.subtitles.orEmpty()
-        val qualitySummary = qualitySummaryLabel(selectedHeight, qualities)
+        // "Otomatis" menampilkan kualitas yang benar-benar diputar, bukan yang tertinggi di daftar.
+        val autoQuality = remember(resolved) {
+            resolved
+                ?.let { selectYouTubeStreams(it, null) }
+                ?.let { it.muxed ?: it.videoOnly }
+                ?.let { youtubeQuality(it) }
+        }
+        val qualitySummary = qualitySummaryLabel(selectedHeight, listOfNotNull(autoQuality))
         val subtitleSummary = selectedSubtitle?.label
             ?: if (availableSubtitles.isEmpty()) "Tidak tersedia" else "Nonaktif"
         val sleepSummary = sleepTimerMinutes?.let { "$it menit" } ?: "Nonaktif"
@@ -1848,6 +1855,15 @@ private fun OverlayCircleButton(
     }
 }
 
+private val DownloadGroupTitles = listOf("Video + audio", "Audio", "Video saja")
+
+private fun downloadGroup(choice: YouTubeDownloadChoice): Int = when (choice) {
+    is YouTubeDownloadChoice.Merged, is YouTubeDownloadChoice.VideoWithAudio -> 0
+    is YouTubeDownloadChoice.AudioOnly -> 1
+    is YouTubeDownloadChoice.VideoOnly -> 2
+}
+
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 private fun DownloadOptionsSheet(
     options: List<YouTubeDownloadOption>,
@@ -1909,13 +1925,32 @@ private fun DownloadOptionsSheet(
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
                     )
                 } else {
+                    val groups = options.groupBy { downloadGroup(it.choice) }
+                    var pickedGroup by remember { mutableStateOf<Int?>(null) }
+                    val group = pickedGroup?.takeIf { it in groups } ?: groups.keys.min()
+                    Row(
+                        modifier = Modifier
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        groups.keys.sorted().forEach { key ->
+                            androidx.compose.material3.FilterChip(
+                                selected = key == group,
+                                onClick = { pickedGroup = key },
+                                label = { Text(DownloadGroupTitles[key]) },
+                            )
+                        }
+                    }
+                    // Posisi gulir kembali ke atas saat kelompok diganti.
+                    val scroll = remember(group) { androidx.compose.foundation.ScrollState(0) }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = 420.dp)
-                            .verticalScroll(rememberScrollState()),
+                            .verticalScroll(scroll),
                     ) {
-                        options.forEach { option ->
+                        groups.getValue(group).forEach { option ->
                             val icon = when (option.choice) {
                                 is YouTubeDownloadChoice.VideoWithAudio -> Icons.Default.Download
                                 is YouTubeDownloadChoice.VideoOnly -> Icons.Default.PlayArrow
