@@ -1,5 +1,6 @@
 package com.streamhub.app
 
+import kotlinx.coroutines.sync.withPermit
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
@@ -566,9 +567,11 @@ internal suspend fun downloadYouTubeVideo(
     val id = DownloadTracker.start(context.applicationContext, fallbackTitle.ifBlank { videoId })
     var fileName: String? = null
     try {
-        val saved = downloadYouTubeVideoFile(context, videoId, fallbackTitle, preferredHeight, choice) { percent ->
-            DownloadTracker.progress(id, percent)
-            onProgress(percent)
+        val saved = DownloadTracker.slots.withPermit {
+            downloadYouTubeVideoFile(context, videoId, fallbackTitle, preferredHeight, choice) { percent ->
+                DownloadTracker.progress(id, percent)
+                onProgress(percent)
+            }
         }
         fileName = saved
         return saved

@@ -161,12 +161,6 @@ private sealed interface PlaybackRequest {
     data class YouTubePlaylist(val playlist: YoutubePlaylist) : PlaybackRequest
 }
 
-private data class YouTubeTaskState(
-    val videoId: String? = null,
-    val label: String,
-    val percent: Int? = null,
-)
-
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
@@ -184,7 +178,6 @@ fun StreamHubApp() {
     var feedReload by remember { mutableIntStateOf(0) }
     var lastLocalUri by remember { mutableStateOf<Uri?>(null) }
     var activePlayback by remember { mutableStateOf<PlaybackRequest?>(null) }
-    var youtubeTask by remember { mutableStateOf<YouTubeTaskState?>(null) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val feedQuery = if (submittedQuery.isNotBlank()) {
@@ -262,105 +255,13 @@ fun StreamHubApp() {
             notificationPermission.launch("android.permission.POST_NOTIFICATIONS")
         }
     }
+    LaunchedEffect(Unit) { DownloadTracker.clearStale(context) }
     var downloadPick by remember { mutableStateOf<Pair<YoutubeVideo, ResolvedYouTubePlayback>?>(null) }
     val startYouTubeVideoDownload: (String, String, YouTubeDownloadChoice) -> Unit = { videoId, title, choice ->
-        if (youtubeTask != null) {
-            Toast.makeText(context, "Tunggu unduhan sebelumnya selesai", Toast.LENGTH_SHORT).show()
-        } else {
-            youtubeTask = YouTubeTaskState(videoId = videoId, label = "Menyiapkan unduhan...")
-            scope.launch {
-                try {
-                    val fileName = downloadYouTubeVideo(
-                        context = context,
-                        videoId = videoId,
-                        fallbackTitle = title,
-                        choice = choice,
-                    ) { percent ->
-                        scope.launch {
-                            val current = youtubeTask
-                            if (current != null && current.videoId == videoId) {
-                                youtubeTask = current.copy(percent = percent)
-                            }
-                        }
-                    }
-                    Toast.makeText(
-                        context,
-                        "Tersimpan di Downloads/STREAMHUB: $fileName",
-                        Toast.LENGTH_LONG,
-                    ).show()
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    Toast.makeText(
-                        context,
-                        youtubePlaybackErrorMessage(error),
-                        Toast.LENGTH_LONG,
-                    ).show()
-                } finally {
-                    youtubeTask = null
-                }
-            }
-        }
+        DownloadTracker.enqueue(context, videoId, title, choice)
     }
-
     val startYouTubePlaylistDownload: (String) -> Unit = { playlistUrl ->
-        if (youtubeTask != null) {
-            Toast.makeText(context, "Tunggu unduhan sebelumnya selesai", Toast.LENGTH_SHORT).show()
-        } else {
-            youtubeTask = YouTubeTaskState(label = "Memuat daftar playlist...")
-            scope.launch {
-                try {
-                    val entries = withContext(Dispatchers.IO) {
-                        YouTubePlaylistLoader.load(playlistUrl)
-                    }
-                    if (entries.isEmpty()) {
-                        Toast.makeText(
-                            context,
-                            "Playlist tidak berisi video yang dapat diunduh.",
-                            Toast.LENGTH_LONG,
-                        ).show()
-                    } else {
-                        var downloaded = 0
-                        entries.forEachIndexed { index, entry ->
-                            val label = "Mengunduh ${index + 1}/${entries.size}: ${entry.title}"
-                            youtubeTask = YouTubeTaskState(
-                                videoId = entry.videoId,
-                                label = label,
-                                percent = 0,
-                            )
-                            downloadYouTubeVideo(
-                                context = context,
-                                videoId = entry.videoId,
-                                fallbackTitle = entry.title,
-                            ) { percent ->
-                                scope.launch {
-                                    val current = youtubeTask
-                                    if (current != null) {
-                                        youtubeTask = current.copy(percent = percent)
-                                    }
-                                }
-                            }
-                            downloaded++
-                        }
-                        Toast.makeText(
-                            context,
-                            "Selesai: $downloaded video diunduh ke Downloads/STREAMHUB",
-                            Toast.LENGTH_LONG,
-                        ).show()
-                    }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    Toast.makeText(
-                        context,
-                        youtubePlaybackErrorMessage(error),
-                        Toast.LENGTH_LONG,
-                    ).show()
-                } finally {
-                    youtubeTask = null
-                }
-            }
-        }
+        DownloadTracker.enqueuePlaylist(context, playlistUrl)
     }
 
     MaterialTheme(
@@ -411,7 +312,7 @@ fun StreamHubApp() {
                     onReload = { feedReload++ },
                     onOpenVideo = { video -> activePlayback = PlaybackRequest.YouTube(video) },
                     onOpenPlaylist = { playlist -> activePlayback = PlaybackRequest.YouTubePlaylist(playlist) },
-                    downloadingVideoId = youtubeTask?.videoId,
+                    downloadingVideoId = null,
                     onDownloadVideo = { video ->
                         Toast.makeText(context, "Memuat opsi unduhan...", Toast.LENGTH_SHORT).show()
                         scope.launch {
@@ -436,7 +337,6 @@ fun StreamHubApp() {
                     padding = padding,
                     onPlayUrl = { url -> activePlayback = PlaybackRequest.Direct(url) },
                     onDownload = { url -> enqueueDownload(context, url) },
-                    youtubeTask = youtubeTask,
                     onDownloadYouTubeVideo = { videoId ->
                         startYouTubeVideoDownload(videoId, "", YouTubeDownloadChoice.VideoWithAudio())
                     },
@@ -1032,14 +932,12 @@ private fun DownloadsScreen(
     padding: PaddingValues,
     onPlayUrl: (String) -> Unit,
     onDownload: (String) -> Unit,
-    youtubeTask: YouTubeTaskState?,
     onDownloadYouTubeVideo: (String) -> Unit,
     onDownloadYouTubePlaylist: (String) -> Unit,
 ) {
     var url by rememberSaveable { mutableStateOf("") }
-    val valid = isAllowedHttpsMediaUrl(url)
-    var youtubeUrl by rememberSaveable { mutableStateOf("") }
-    val youtubeTarget = parseYouTubeDownloadTarget(youtubeUrl)
+    val target = parseYouTubeDownloadTarget(url)
+    val direct = target == null && isAllowedHttpsMediaUrl(url)
 
     Column(
         modifier = Modifier
@@ -1049,142 +947,48 @@ private fun DownloadsScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        ScreenHeader("Downloads", "Unduh video YouTube, playlist, atau tautan media HTTPS yang diizinkan")
-        DownloadList()
+        ScreenHeader("Downloads", "Tempel tautan video, playlist, atau file media")
         FlatPanel {
-            Text(
-                text = "Video atau playlist YouTube",
-                color = ColorTextPrimary,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "Tempel tautan video (youtu.be/... atau watch?v=...) atau tautan playlist (playlist?list=...). Unduhan YouTube memakai stream gabungan audio+video ke Downloads/STREAMHUB.",
-                color = ColorMuted,
-                fontSize = 12.sp,
-                lineHeight = 17.sp,
-            )
-            Spacer(Modifier.height(12.dp))
-            FlatInput(
-                value = youtubeUrl,
-                onValueChange = { youtubeUrl = it },
-                placeholder = "https://www.youtube.com/watch?v=...",
-                keyboardType = KeyboardType.Uri,
-                imeAction = ImeAction.Done,
-            )
-            Spacer(Modifier.height(12.dp))
-            val youtubeButtonText = when (youtubeTarget) {
-                is YouTubeDownloadTarget.Playlist -> "Unduh playlist"
-                is YouTubeDownloadTarget.Video -> "Unduh video"
-                null -> "Unduh YouTube"
-            }
-            FlatButton(
-                text = youtubeButtonText,
-                primary = true,
-                enabled = youtubeTarget != null && youtubeTask == null,
-                icon = Icons.Default.Download,
-                onClick = {
-                    when (val target = youtubeTarget) {
-                        is YouTubeDownloadTarget.Playlist -> onDownloadYouTubePlaylist(target.url)
-                        is YouTubeDownloadTarget.Video -> onDownloadYouTubeVideo(target.videoId)
-                        null -> Unit
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            if (youtubeTask != null) {
-                Spacer(Modifier.height(10.dp))
-                LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth().height(2.dp),
-                    color = ColorAccent,
-                    trackColor = ColorSurfaceVariant,
-                )
-                Spacer(Modifier.height(6.dp))
-                val progressText = if (youtubeTask.percent != null) {
-                    "${youtubeTask.label} • ${youtubeTask.percent}%"
-                } else {
-                    youtubeTask.label
-                }
-                Text(
-                    text = progressText,
-                    color = ColorMuted,
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
-                )
-            }
-        }
-        FlatPanel {
-            Text(
-                text = "Tautan media langsung",
-                color = ColorTextPrimary,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "Tempel URL file media HTTPS yang kamu miliki atau yang diizinkan untuk diunduh.",
-                color = ColorMuted,
-                fontSize = 12.sp,
-                lineHeight = 17.sp,
-            )
-            Spacer(Modifier.height(12.dp))
             FlatInput(
                 value = url,
                 onValueChange = { url = it },
-                placeholder = "https://contoh.com/video.mp4",
+                placeholder = "Tautan YouTube atau https://…/video.mp4",
                 keyboardType = KeyboardType.Uri,
                 imeAction = ImeAction.Done,
             )
             Spacer(Modifier.height(12.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                FlatButton(
-                    text = "Putar",
-                    primary = false,
-                    enabled = valid,
-                    icon = Icons.Default.PlayArrow,
-                    onClick = { if (valid) onPlayUrl(url.trim()) },
-                    modifier = Modifier.weight(1f),
-                )
+                if (direct) {
+                    FlatButton(
+                        text = "Putar",
+                        primary = false,
+                        icon = Icons.Default.PlayArrow,
+                        onClick = { onPlayUrl(url.trim()) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
                 FlatButton(
                     text = "Unduh",
                     primary = true,
-                    enabled = valid,
+                    enabled = target != null || direct,
                     icon = Icons.Default.Download,
-                    onClick = { if (valid) onDownload(url.trim()) },
+                    onClick = {
+                        when (target) {
+                            is YouTubeDownloadTarget.Playlist -> onDownloadYouTubePlaylist(target.url)
+                            is YouTubeDownloadTarget.Video -> onDownloadYouTubeVideo(target.videoId)
+                            null -> onDownload(url.trim())
+                        }
+                        url = ""
+                    },
                     modifier = Modifier.weight(1f),
                 )
             }
         }
-        FlatPanel {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Default.DownloadDone,
-                    contentDescription = null,
-                    tint = ColorAccent,
-                    modifier = Modifier.size(24.dp),
-                )
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    text = "Download Manager Android",
-                    color = ColorTextPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = "Unduhan ditangani DownloadManager sistem. Pantau progres dan file di notifikasi atau folder Downloads perangkat.",
-                color = ColorMuted,
-                fontSize = 12.sp,
-                lineHeight = 17.sp,
-            )
-        }
+        DownloadList()
         Text(
-            text = "Gunakan hanya tautan media yang kamu miliki atau yang secara eksplisit mengizinkan pengunduhan.",
+            text = "Unduh hanya media yang kamu miliki atau yang diizinkan.",
             color = ColorMuted,
             fontSize = 11.sp,
-            lineHeight = 16.sp,
         )
     }
 }
@@ -1204,7 +1008,8 @@ private fun LibraryScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        ScreenHeader("Library", "Koleksi media lokal di perangkat")
+        ScreenHeader("Library", "File di Download/STREAMHUB")
+        LibraryFiles(onPlay)
         FlatPanel {
             Text(
                 text = "Pilih file dari perangkat",
@@ -1776,7 +1581,8 @@ private fun YouTubePlayerScreen(
     val startDownload: (YouTubeDownloadChoice) -> Unit = { choice ->
         if (download !is YouTubeDownloadUi.Running) {
             download = YouTubeDownloadUi.Running(null)
-            scope.launch {
+            // Scope aplikasi: unduhan tetap jalan walau player ditutup.
+            DownloadTracker.scope.launch {
                 try {
                     val fileName = downloadYouTubeVideo(
                         context = context,
@@ -3014,7 +2820,7 @@ private fun enqueueDownload(context: Context, url: String) {
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
             .setAllowedOverMetered(true)
             .setAllowedOverRoaming(false)
-            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "STREAMHUB/$fileName")
         val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
         manager.enqueue(request)
         Toast.makeText(context, "Unduhan dimulai", Toast.LENGTH_SHORT).show()

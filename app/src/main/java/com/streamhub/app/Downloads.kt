@@ -1,6 +1,21 @@
 package com.streamhub.app
 
 import android.app.Notification
+import android.content.ContentUris
+import android.net.Uri
+import android.os.SystemClock
+import android.provider.MediaStore
+import android.widget.Toast
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.platform.LocalContext
+import androidx.media3.common.util.UnstableApi
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.withContext
 import android.content.res.Configuration
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Box
@@ -66,6 +81,7 @@ internal data class DownloadItem(
         get() = when {
             done -> "Selesai • Downloads/STREAMHUB"
             failed -> "Gagal"
+            percent >= 99 -> "Menyimpan..."
             percent > 0 -> "Mengunduh $percent%"
             else -> "Menyiapkan..."
         }
@@ -77,6 +93,52 @@ internal object DownloadTracker {
     private val ids = AtomicInteger(100)
     private val main by lazy { Handler(Looper.getMainLooper()) }
     private var appContext: Context? = null
+    private val lastPost = HashMap<Int, Long>()
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    val slots = Semaphore(3)
+
+    @UnstableApi
+    fun enqueue(context: Context, videoId: String, title: String, choice: YouTubeDownloadChoice) {
+        val app = context.applicationContext
+        scope.launch {
+            val message = try {
+                "Tersimpan: " + downloadYouTubeVideo(app, videoId, title, choice = choice)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                youtubePlaybackErrorMessage(error)
+            }
+            Toast.makeText(app, message, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    @UnstableApi
+    fun enqueuePlaylist(context: Context, url: String) {
+        val app = context.applicationContext
+        Toast.makeText(app, "Memuat daftar playlist...", Toast.LENGTH_SHORT).show()
+        scope.launch {
+            try {
+                val entries = withContext(Dispatchers.IO) { YouTubePlaylistLoader.load(url) }
+                if (entries.isEmpty()) {
+                    Toast.makeText(app, "Playlist kosong.", Toast.LENGTH_LONG).show()
+                }
+                entries.forEach {
+                    enqueue(app, it.videoId, it.title, YouTubeDownloadChoice.VideoWithAudio())
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Toast.makeText(app, youtubePlaybackErrorMessage(error), Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    // Buang notifikasi progres yang tertinggal dari proses sebelumnya.
+    fun clearStale(context: Context) {
+        if (items.isEmpty()) {
+            context.getSystemService(NotificationManager::class.java).cancelAll()
+        }
+    }
 
     fun start(context: Context, title: String): Int {
         appContext = context
@@ -102,11 +164,17 @@ internal object DownloadTracker {
     private fun update(id: Int, change: (DownloadItem) -> DownloadItem) {
         main.post {
             val index = items.indexOfFirst { it.id == id }
-            if (index >= 0) {
+            if (index >= 0 && items[index].running) {
                 val next = change(items[index])
                 if (next != items[index]) {
                     items[index] = next
-                    notify(next)
+                    // Android membuang update yang terlalu rapat, termasuk status selesai.
+                    val now = SystemClock.elapsedRealtime()
+                    if (!next.running || now - (lastPost[id] ?: 0L) >= 1000L) {
+                        lastPost[id] = now
+                        notify(next)
+                    }
+                    if (!next.running) main.postDelayed({ notify(next) }, 1500L)
                 }
             }
         }
@@ -240,6 +308,50 @@ internal fun DownloadList() {
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+private data class LocalFile(val uri: Uri, val name: String, val size: Long)
+
+private fun queryDownloads(context: Context): List<LocalFile> = runCatching {
+    val files = ArrayList<LocalFile>()
+    val base = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+    context.contentResolver.query(
+        base,
+        arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.SIZE),
+        "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? AND ${MediaStore.MediaColumns.IS_PENDING} = 0",
+        arrayOf("Download/STREAMHUB%"),
+        "${MediaStore.MediaColumns.DATE_ADDED} DESC",
+    )?.use { cursor ->
+        while (cursor.moveToNext()) {
+            val uri = ContentUris.withAppendedId(base, cursor.getLong(0))
+            files.add(LocalFile(uri, cursor.getString(1).orEmpty(), cursor.getLong(2)))
+        }
+    }
+    files
+}.getOrDefault(emptyList())
+
+@Composable
+internal fun LibraryFiles(onPlay: (Uri) -> Unit) {
+    val context = LocalContext.current
+    val finished = DownloadTracker.items.count { it.done }
+    val files by produceState(emptyList<LocalFile>(), finished) {
+        value = withContext(Dispatchers.IO) { queryDownloads(context) }
+    }
+    if (files.isEmpty()) {
+        Text("Belum ada file di Download/STREAMHUB.", style = MaterialTheme.typography.bodySmall)
+    }
+    files.forEach { file ->
+        Surface(
+            onClick = { onPlay(file.uri) },
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            shape = RoundedCornerShape(14.dp),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                Text(file.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text("%.1f MB".format(file.size / 1048576.0), style = MaterialTheme.typography.labelMedium)
             }
         }
     }
