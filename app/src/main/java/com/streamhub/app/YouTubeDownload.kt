@@ -123,6 +123,9 @@ internal sealed interface YouTubeDownloadChoice {
         val kbps: Int = 0,
     ) : YouTubeDownloadChoice
 
+    // Audio dikonversi FFmpeg; bitrate 0 = mengikuti sumber.
+    data class Converted(val format: String, val bitrate: Int = 0) : YouTubeDownloadChoice
+
     // Video-only + audio yang digabung di perangkat: H.264/AV1 + AAC menjadi
     // MP4, VP9 + Opus menjadi WebM.
     data class Merged(
@@ -341,6 +344,7 @@ internal fun resolveYouTubeDownloadStream(
             fileNameSuffix = youtubeQuality(selected).let { if (it > 0) "_${it}p" else "" },
         )
     }
+    is YouTubeDownloadChoice.Converted -> throw ExtractionException("Format ini hanya bisa diunduh lewat yt-dlp.")
     is YouTubeDownloadChoice.Merged -> throw ExtractionException("Kualitas ini hanya bisa diunduh lewat yt-dlp.")
     is YouTubeDownloadChoice.VideoOnly -> {
         val usable = resolved.videoOnlyStreams.filter { it.content.orEmpty().isNotBlank() }
@@ -407,6 +411,12 @@ private fun audioMimeType(extension: String): String =
 // Id format yt-dlp sama dengan itag. Cadangannya tetap di kualitas dan codec
 // yang sama (format_note = label "1080p"), bukan turun diam-diam.
 internal fun ytDlpFormatSelector(choice: YouTubeDownloadChoice): String = when (choice) {
+    // Wadah sumber sengaja beda dari target supaya bitrate pilihan benar-benar diterapkan.
+    is YouTubeDownloadChoice.Converted -> when {
+        choice.bitrate > 0 && choice.format == "m4a" -> "bestaudio[ext=webm]/bestaudio/best"
+        choice.bitrate > 0 && choice.format == "opus" -> "bestaudio[ext=m4a]/bestaudio/best"
+        else -> "bestaudio/best"
+    }
     is YouTubeDownloadChoice.Merged -> {
         val format = choice.format
         val anyVideo = "bestvideo[vcodec^=${format.codecPrefix}][ext=${format.extension}]"
@@ -464,6 +474,8 @@ internal fun ytDlpFileNameSuffix(choice: YouTubeDownloadChoice): String = when (
         "_${choice.height}p${av1Suffix(choice.format)}_tanpa_suara"
     is YouTubeDownloadChoice.AudioOnly ->
         if (choice.kbps > 0) "_audio_${choice.kbps}kbps" else "_audio"
+    is YouTubeDownloadChoice.Converted ->
+        if (choice.bitrate > 0) "_audio_${choice.bitrate}kbps" else "_audio"
     // Tanpa itag, kualitas hasil unduhan belum pasti sehingga tidak ditulis.
     is YouTubeDownloadChoice.Merged ->
         if (choice.videoItag != null) "_${choice.height}p${av1Suffix(choice.format)}" else ""
@@ -481,6 +493,8 @@ private fun mimeTypeForFileExtension(extension: String, audioOnly: Boolean): Str
             "opus" -> "audio/opus"
             "ogg" -> "audio/ogg"
             "flac" -> "audio/flac"
+            "wav" -> "audio/wav"
+            "aac" -> "audio/aac"
             else -> "audio/mp4"
         }
     }
@@ -549,6 +563,7 @@ private fun ensureYtDlpInitialized(context: Context) {
         if (!ytDlpInitialized.get()) {
             installBundledYtDlpEngine(context)
             YoutubeDL.getInstance().init(context.applicationContext)
+            com.yausername.ffmpeg.FFmpeg.getInstance().init(context.applicationContext)
             ytDlpInitialized.set(true)
         }
     }
@@ -583,6 +598,11 @@ private suspend fun downloadWithYtDlp(
         request.addOption("--fragment-retries", 10)
         request.addOption("--no-mtime")
         request.addOption("-f", ytDlpFormatSelector(choice))
+        if (choice is YouTubeDownloadChoice.Converted) {
+            request.addOption("-x")
+            request.addOption("--audio-format", choice.format)
+            if (choice.bitrate > 0) request.addOption("--audio-quality", "${choice.bitrate}K")
+        }
         ytDlpSortOrder(choice)?.let { request.addOption("-S", it) }
         val template = if (choice is YouTubeDownloadChoice.Merged) "media.%(format_id)s.%(ext)s" else "media.%(ext)s"
         request.addOption("-o", "${tempDir.absolutePath}/$template")
@@ -617,7 +637,7 @@ private suspend fun downloadWithYtDlp(
             .ifBlank { "video_$videoId" }
         val fileName =
             "${sanitizeFileName(title)}${qualityLabel(ytDlpFileNameSuffix(choice))}.$extension"
-        val mimeType = mimeTypeForFileExtension(extension, choice is YouTubeDownloadChoice.AudioOnly)
+        val mimeType = mimeTypeForFileExtension(extension, choice is YouTubeDownloadChoice.AudioOnly || choice is YouTubeDownloadChoice.Converted)
         copyFileToMediaStore(context, downloaded, fileName, mimeType, onProgress)
         onProgress(100)
         return fileName
@@ -771,7 +791,7 @@ private suspend fun downloadYouTubeVideoFile(
         android.util.Log.w("StreamHub", "yt-dlp gagal, pakai pengunduh cadangan", error)
         // Pilihan dari daftar tidak boleh diganti diam-diam. Preferensi (kualitas
         // cepat) boleh turun ke stream gabungan; nama file memuat kualitas aslinya.
-        if (choice is YouTubeDownloadChoice.Merged && choice.videoItag != null) {
+        if (choice is YouTubeDownloadChoice.Converted || choice is YouTubeDownloadChoice.Merged && choice.videoItag != null) {
             throw IOException("yt-dlp gagal mengunduh video.", error)
         }
         null

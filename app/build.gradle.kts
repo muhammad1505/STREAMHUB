@@ -146,6 +146,8 @@ dependencies {
     // Mesin unduhan yt-dlp dengan runtime Python bawaan. FFmpeg tidak ikut
     // dipasang agar ukuran APK tetap terkendali; penggabungan video+audio
     // memakai stream muxed, sisanya unduhan file tunggal.
+    // FFmpeg untuk konversi format dan bitrate audio.
+    implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
     implementation("io.github.junkfood02.youtubedl-android:library:0.18.1") {
         exclude(group = "androidx.appcompat", module = "appcompat")
     }

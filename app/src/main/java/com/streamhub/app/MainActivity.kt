@@ -1859,7 +1859,7 @@ private val DownloadGroupTitles = listOf("Video + audio", "Audio", "Video saja")
 
 private fun downloadGroup(choice: YouTubeDownloadChoice): Int = when (choice) {
     is YouTubeDownloadChoice.Merged, is YouTubeDownloadChoice.VideoWithAudio -> 0
-    is YouTubeDownloadChoice.AudioOnly -> 1
+    is YouTubeDownloadChoice.AudioOnly, is YouTubeDownloadChoice.Converted -> 1
     is YouTubeDownloadChoice.VideoOnly -> 2
 }
 
@@ -1950,11 +1950,13 @@ private fun DownloadOptionsSheet(
                             .heightIn(max = 420.dp)
                             .verticalScroll(scroll),
                     ) {
+                        if (group == 1) AudioConvertPicker(onSelect)
                         groups.getValue(group).forEach { option ->
                             val icon = when (option.choice) {
                                 is YouTubeDownloadChoice.VideoWithAudio -> Icons.Default.Download
                                 is YouTubeDownloadChoice.VideoOnly -> Icons.Default.PlayArrow
                                 is YouTubeDownloadChoice.AudioOnly -> Icons.Default.LibraryMusic
+                                is YouTubeDownloadChoice.Converted -> Icons.Default.LibraryMusic
                                 is YouTubeDownloadChoice.Merged -> Icons.Default.Download
                             }
                             Row(

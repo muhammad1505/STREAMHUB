@@ -403,3 +403,30 @@ internal fun SettingsScreen(padding: PaddingValues) {
         }
     }
 }
+
+@Composable
+internal fun AudioConvertPicker(onSelect: (YouTubeDownloadChoice) -> Unit) {
+    var format by rememberSaveable { mutableStateOf("MP3") }
+    var bitrate by rememberSaveable { mutableStateOf("192") }
+    // Format ini tidak memakai pilihan bitrate.
+    val fixed = format in listOf("FLAC", "WAV", "Vorbis")
+
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), Arrangement.spacedBy(8.dp)) {
+        Text("Konversi audio", color = ColorTextPrimary, fontWeight = FontWeight.Bold)
+        Choices(listOf("MP3", "M4A", "AAC", "Opus", "FLAC", "WAV", "Vorbis"), format) { format = it }
+        if (!fixed) {
+            Text("Bitrate (kbps)", color = ColorMuted, fontSize = 13.sp)
+            Choices(listOf("Otomatis", "64", "96", "128", "160", "192", "256", "320"), bitrate) { bitrate = it }
+        }
+        Button(
+            onClick = {
+                val kbps = if (fixed) 0 else bitrate.toIntOrNull() ?: 0
+                onSelect(YouTubeDownloadChoice.Converted(format.lowercase(), kbps))
+            },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+        ) { Text("Unduh $format") }
+        HorizontalDivider()
+        Text("Format asli tanpa konversi", color = ColorMuted, fontSize = 13.sp)
+    }
+}
