@@ -276,83 +276,37 @@ internal fun DownloadBubble() {
 @Composable
 internal fun DownloadList() {
     val items = DownloadTracker.items
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-            Text("Aktivitas unduhan", style = MaterialTheme.typography.titleMedium)
+            Text("Aktivitas", color = ColorTextPrimary, style = MaterialTheme.typography.titleMedium)
             if (items.any { !it.running }) {
                 TextButton(onClick = DownloadTracker::clearFinished) { Text("Bersihkan") }
             }
         }
         if (items.isEmpty()) {
-            Text("Belum ada unduhan.", style = MaterialTheme.typography.bodySmall)
+            EmptyState(Icons.Default.Download, "Belum ada unduhan", "Unduhan yang berjalan muncul di sini.")
         }
         items.forEach { item ->
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                shape = RoundedCornerShape(14.dp),
-            ) {
-                Column(Modifier.fillMaxWidth().padding(14.dp), Arrangement.spacedBy(6.dp)) {
-                    Text(item.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        item.status,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (item.failed) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            MaterialTheme.colorScheme.primary
+            Surface(color = ColorSurfaceVariant.copy(alpha = 0.6f), shape = RoundedCornerShape(16.dp)) {
+                Row(Modifier.fillMaxWidth().padding(12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                    IconTile(
+                        when {
+                            item.failed -> Icons.Default.Close
+                            item.done -> Icons.Default.Check
+                            else -> Icons.Default.Download
                         },
                     )
-                    if (item.running) {
-                        LinearProgressIndicator(
-                            progress = { item.percent / 100f },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                    Column(Modifier.weight(1f), Arrangement.spacedBy(4.dp)) {
+                        Text(item.title, color = ColorTextPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(item.status, color = ColorMuted, style = MaterialTheme.typography.labelMedium)
+                        if (item.running) {
+                            LinearProgressIndicator(
+                                progress = { item.percent / 100f },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
                 }
-            }
-        }
-    }
-}
-
-private data class LocalFile(val uri: Uri, val name: String, val size: Long)
-
-private fun queryDownloads(context: Context): List<LocalFile> = runCatching {
-    val files = ArrayList<LocalFile>()
-    val base = MediaStore.Downloads.EXTERNAL_CONTENT_URI
-    context.contentResolver.query(
-        base,
-        arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.SIZE),
-        "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.IS_PENDING} = 0",
-        arrayOf("Download/${AppSettings.folder}/"),
-        "${MediaStore.MediaColumns.DATE_ADDED} DESC",
-    )?.use { cursor ->
-        while (cursor.moveToNext()) {
-            val uri = ContentUris.withAppendedId(base, cursor.getLong(0))
-            files.add(LocalFile(uri, cursor.getString(1).orEmpty(), cursor.getLong(2)))
-        }
-    }
-    files
-}.getOrDefault(emptyList())
-
-@Composable
-internal fun LibraryFiles(onPlay: (Uri) -> Unit) {
-    val context = LocalContext.current
-    val finished = DownloadTracker.items.count { it.done }
-    val files by produceState(emptyList<LocalFile>(), finished, AppSettings.folder) {
-        value = withContext(Dispatchers.IO) { queryDownloads(context) }
-    }
-    if (files.isEmpty()) {
-        Text("Belum ada file di Download/${AppSettings.folder}.", style = MaterialTheme.typography.bodySmall)
-    }
-    files.forEach { file ->
-        Surface(
-            onClick = { onPlay(file.uri) },
-            color = MaterialTheme.colorScheme.surfaceVariant,
-            shape = RoundedCornerShape(14.dp),
-        ) {
-            Column(Modifier.fillMaxWidth().padding(14.dp)) {
-                Text(file.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text("%.1f MB".format(file.size / 1048576.0), style = MaterialTheme.typography.labelMedium)
             }
         }
     }

@@ -293,6 +293,14 @@ fun StreamHubApp() {
             surfaceVariant = ColorSurfaceVariant,
             onSurfaceVariant = ColorMuted,
             outline = ColorDivider,
+            outlineVariant = ColorDivider,
+            secondaryContainer = ColorAccent,
+            onSecondaryContainer = Color.White,
+            primaryContainer = ColorAccent,
+            onPrimaryContainer = Color.White,
+            surfaceContainer = ColorSurface,
+            surfaceContainerHigh = ColorSurface,
+            surfaceContainerHighest = ColorSurfaceVariant,
         ),
     ) {
         Scaffold(
@@ -946,188 +954,6 @@ private fun ExploreScreen(padding: PaddingValues, onOpenCategory: (Int) -> Unit)
 }
 
 @Composable
-private fun DownloadsScreen(
-    padding: PaddingValues,
-    onPlayUrl: (String) -> Unit,
-    onDownload: (String) -> Unit,
-    onDownloadYouTubeVideo: (String) -> Unit,
-    onDownloadYouTubePlaylist: (String) -> Unit,
-) {
-    var url by rememberSaveable { mutableStateOf("") }
-    val target = parseYouTubeDownloadTarget(url)
-    val direct = target == null && isAllowedHttpsMediaUrl(url)
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(padding)
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        ScreenHeader("Downloads", "Tempel tautan video, playlist, atau file media")
-        FlatPanel {
-            FlatInput(
-                value = url,
-                onValueChange = { url = it },
-                placeholder = "Tautan YouTube atau https://…/video.mp4",
-                keyboardType = KeyboardType.Uri,
-                imeAction = ImeAction.Done,
-            )
-            Spacer(Modifier.height(12.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (direct) {
-                    FlatButton(
-                        text = "Putar",
-                        primary = false,
-                        icon = Icons.Default.PlayArrow,
-                        onClick = { onPlayUrl(url.trim()) },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                FlatButton(
-                    text = "Unduh",
-                    primary = true,
-                    enabled = target != null || direct,
-                    icon = Icons.Default.Download,
-                    onClick = {
-                        when (target) {
-                            is YouTubeDownloadTarget.Playlist -> onDownloadYouTubePlaylist(target.url)
-                            is YouTubeDownloadTarget.Video -> onDownloadYouTubeVideo(target.videoId)
-                            null -> onDownload(url.trim())
-                        }
-                        url = ""
-                    },
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
-        DownloadList()
-        Text(
-            text = "Unduh hanya media yang kamu miliki atau yang diizinkan.",
-            color = ColorMuted,
-            fontSize = 11.sp,
-        )
-    }
-}
-
-@Composable
-private fun LibraryScreen(
-    padding: PaddingValues,
-    onPick: () -> Unit,
-    lastLocalUri: Uri?,
-    onPlay: (Uri) -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(padding)
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        ScreenHeader("Library", "File di Download/${AppSettings.folder}")
-        LibraryFiles(onPlay)
-        FlatPanel {
-            Text(
-                text = "Pilih file dari perangkat",
-                color = ColorTextPrimary,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "Gunakan pemilih dokumen Android untuk membuka audio atau video tanpa meminta akses penyimpanan luas.",
-                color = ColorMuted,
-                fontSize = 12.sp,
-                lineHeight = 17.sp,
-            )
-            Spacer(Modifier.height(12.dp))
-            FlatButton(
-                text = "Jelajahi file",
-                primary = true,
-                icon = Icons.Default.FolderOpen,
-                onClick = onPick,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        if (lastLocalUri != null) {
-            FlatPanel(Modifier.clickable { onPlay(lastLocalUri) }) {
-                Text(
-                    text = lastLocalUri.lastPathSegment ?: "Media lokal",
-                    color = ColorTextPrimary,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text("Ketuk untuk memutar", color = ColorMuted, fontSize = 12.sp)
-            }
-        }
-    }
-}
-
-@Composable
-private fun SettingsScreen(padding: PaddingValues) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(padding)
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        ScreenHeader("Settings", "Pengaturan aplikasi")
-        SettingsPanel()
-        FlatPanel {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Image(
-                    painter = painterResource(R.drawable.ic_streamhub_logo),
-                    contentDescription = "Logo STREAMHUB",
-                    modifier = Modifier.size(48.dp),
-                )
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = "STREAMHUB",
-                        color = ColorTextPrimary,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = "Pemutar video & pengunduh media ringan",
-                        color = ColorMuted,
-                        fontSize = 12.sp,
-                        lineHeight = 16.sp,
-                    )
-                }
-            }
-        }
-        FlatPanel {
-            SettingRow(
-                icon = Icons.Default.DarkMode,
-                title = "Tema gelap flat",
-                subtitle = "Warna solid tanpa shadow dan gradient berat",
-            )
-            HorizontalDivider(color = ColorDivider, modifier = Modifier.padding(vertical = 4.dp))
-            SettingRow(
-                icon = Icons.Default.Security,
-                title = "Privasi",
-                subtitle = "File lokal dibuka melalui pemilih dokumen Android",
-            )
-            HorizontalDivider(color = ColorDivider, modifier = Modifier.padding(vertical = 4.dp))
-            SettingRow(
-                icon = Icons.Default.Info,
-                title = "Tentang",
-                subtitle = "STREAMHUB v${BuildConfig.VERSION_NAME} • Android 10+",
-            )
-        }
-    }
-}
-
-@Composable
 private fun ScreenHeader(title: String, subtitle: String? = null) {
     Column(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
         Text(title, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = ColorTextPrimary)
@@ -1135,72 +961,6 @@ private fun ScreenHeader(title: String, subtitle: String? = null) {
             Spacer(Modifier.height(4.dp))
             Text(subtitle, color = ColorMuted, fontSize = 13.sp, lineHeight = 18.sp)
         }
-    }
-}
-
-@Composable
-private fun FlatPanel(
-    modifier: Modifier = Modifier,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(ColorSurface, RoundedCornerShape(8.dp))
-            .padding(16.dp),
-        content = content,
-    )
-}
-
-@Composable
-private fun SettingRow(icon: ImageVector, title: String, subtitle: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = ColorAccent,
-            modifier = Modifier.size(22.dp),
-        )
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(title, color = ColorTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-            Text(subtitle, color = ColorMuted, fontSize = 12.sp, lineHeight = 16.sp)
-        }
-    }
-}
-
-@Composable
-private fun FlatInput(
-    value: String,
-    onValueChange: (String) -> Unit,
-    placeholder: String,
-    modifier: Modifier = Modifier,
-    keyboardType: KeyboardType = KeyboardType.Text,
-    imeAction: ImeAction = ImeAction.Done,
-) {
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(46.dp)
-            .background(ColorSurfaceVariant, RoundedCornerShape(8.dp))
-            .padding(horizontal = 12.dp),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        if (value.isEmpty()) {
-            Text(placeholder, color = ColorMuted, fontSize = 14.sp)
-        }
-        BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
-            singleLine = true,
-            textStyle = TextStyle(color = ColorTextPrimary, fontSize = 14.sp),
-            cursorBrush = SolidColor(ColorAccent),
-            keyboardOptions = KeyboardOptions(keyboardType = keyboardType, imeAction = imeAction),
-            modifier = Modifier.fillMaxWidth(),
-        )
     }
 }
 
