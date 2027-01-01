@@ -11,6 +11,7 @@ import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
 import com.yausername.youtubedl_android.YoutubeDL
+import com.yausername.youtubedl_android.YoutubeDLException
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -35,6 +36,10 @@ internal sealed interface YouTubeDownloadTarget {
     data class Video(val videoId: String) : YouTubeDownloadTarget
     data class Playlist(val url: String) : YouTubeDownloadTarget
 }
+
+// Kegagalan unduhan dengan pesan yang layak ditampilkan ke pengguna. Penyebab
+// teknis tetap disimpan untuk log dan ditelusuri lewat AppLog.
+internal class DownloadException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
 private val YouTubeVideoIdPattern = Regex("[A-Za-z0-9_-]{11}")
 
@@ -561,19 +566,54 @@ private fun ensureYtDlpInitialized(context: Context) {
     if (ytDlpInitialized.get()) return
     synchronized(ytDlpInitLock) {
         if (!ytDlpInitialized.get()) {
-            installBundledYtDlpEngine(context)
-            YoutubeDL.getInstance().init(context.applicationContext)
-            com.yausername.ffmpeg.FFmpeg.getInstance().init(context.applicationContext)
-            ytDlpInitialized.set(true)
+            try {
+                installBundledYtDlpEngine(context)
+                YoutubeDL.getInstance().init(context.applicationContext)
+                com.yausername.ffmpeg.FFmpeg.getInstance().init(context.applicationContext)
+                ytDlpInitialized.set(true)
+                AppLog.info("download", "mesin yt-dlp dan FFmpeg siap")
+            } catch (error: Throwable) {
+                AppLog.error("download", "inisialisasi mesin yt-dlp gagal", error)
+                throw error
+            }
         }
     }
 }
 
+private val YtDlpSidecarExtensions = setOf(
+    "txt", "srt", "vtt", "ass", "lrc", "ttml", "srv1", "srv2", "srv3",
+    "jpg", "jpeg", "png", "webp", "gif", "part", "ytdl", "temp", "orig",
+)
+
+private fun describeTempFiles(dir: File): String =
+    dir.listFiles().orEmpty()
+        .sortedBy { it.name }
+        .joinToString(",") { "${it.name}:${it.length()}" }
+        .ifBlank { "<kosong>" }
+
+private fun isYtDlpOutputFile(file: File): Boolean =
+    file.isFile && file.length() > 0 &&
+        file.name.startsWith("media.") &&
+        file.extension.lowercase(Locale.US) !in YtDlpSidecarExtensions
+
+private fun ytDlpManifestFiles(tempDir: File, manifest: File): List<File> {
+    if (!manifest.isFile) return emptyList()
+    val canonicalDir = runCatching { tempDir.canonicalFile }.getOrElse { tempDir.absoluteFile }
+    return runCatching { manifest.readLines() }.getOrDefault(emptyList())
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .map { path -> File(path) }
+        .filter { file ->
+            val canonical = runCatching { file.canonicalFile }.getOrNull() ?: return@filter false
+            canonical.parentFile == canonicalDir && isYtDlpOutputFile(canonical)
+        }
+}
+
 // Downloads with yt-dlp into a private temp folder, then copies the result into
-// Downloads/STREAMHUB through MediaStore. The bundled yt-dlp has no ffmpeg, so
-// format selection stays on single-file streams (muxed video+audio, video-only,
-// or audio-only); the caller falls back to the native stream downloader when
-// yt-dlp cannot start or fails.
+// Downloads/STREAMHUB through MediaStore. Merged downloads may arrive as
+// separate video/audio parts and are muxed locally; Converted asks yt-dlp to
+// extract and convert audio. The caller falls back to the native stream
+// downloader when yt-dlp cannot start or fails.
 private suspend fun downloadWithYtDlp(
     context: Context,
     videoId: String,
@@ -587,6 +627,13 @@ private suspend fun downloadWithYtDlp(
     val root = File(appContext.cacheDir, "ytdlp").apply { mkdirs() }
     val tempDir = File(root, "job_${System.nanoTime()}").apply { mkdirs() }
     try {
+        val selector = ytDlpFormatSelector(choice)
+        val template = if (choice is YouTubeDownloadChoice.Merged) {
+            "media.%(format_id)s.%(ext)s"
+        } else {
+            "media.%(ext)s"
+        }
+        AppLog.info("download", "yt-dlp mulai video=$videoId pilihan=$choice selector=$selector")
         val request = YoutubeDLRequest("https://www.youtube.com/watch?v=$videoId")
         request.addOption("--ignore-config")
         request.addOption("--no-colors")
@@ -597,14 +644,13 @@ private suspend fun downloadWithYtDlp(
         request.addOption("--retries", 10)
         request.addOption("--fragment-retries", 10)
         request.addOption("--no-mtime")
-        request.addOption("-f", ytDlpFormatSelector(choice))
+        request.addOption("-f", selector)
         if (choice is YouTubeDownloadChoice.Converted) {
             request.addOption("-x")
             request.addOption("--audio-format", choice.format)
             if (choice.bitrate > 0) request.addOption("--audio-quality", "${choice.bitrate}K")
         }
         ytDlpSortOrder(choice)?.let { request.addOption("-S", it) }
-        val template = if (choice is YouTubeDownloadChoice.Merged) "media.%(format_id)s.%(ext)s" else "media.%(ext)s"
         request.addOption("-o", "${tempDir.absolutePath}/$template")
         val manifest = File(tempDir, "result.txt")
         request.addCommands(
@@ -621,15 +667,56 @@ private suspend fun downloadWithYtDlp(
             }
         } catch (cancelled: CancellationException) {
             runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
+            AppLog.warn("download", "yt-dlp dibatalkan video=$videoId")
             throw cancelled
+        } catch (error: YoutubeDLException) {
+            val detail = summarizeCommandError(error.message.orEmpty())
+            AppLog.error(
+                "download",
+                "yt-dlp gagal video=$videoId detail=$detail",
+                error.cause,
+            )
+            throw error
+        } catch (error: Throwable) {
+            if (error is CancellationException) {
+                runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
+                throw error
+            }
+            AppLog.error("download", "yt-dlp error video=$videoId", error)
+            throw error
         }
         if (response.exitCode != 0) {
-            throw IOException("yt-dlp gagal mengunduh video.")
+            val detail = summarizeCommandError(response.err.ifBlank { response.out })
+            AppLog.error(
+                "download",
+                "yt-dlp keluar kode=${response.exitCode} video=$videoId detail=$detail",
+            )
+            throw IOException("yt-dlp keluar dengan kode ${response.exitCode}.")
         }
-        val downloaded = if (choice is YouTubeDownloadChoice.Merged) {
-            mergeParts(tempDir)
-        } else {
-            resolveYtDlpOutput(tempDir, manifest)
+        AppLog.info("download", "yt-dlp selesai video=$videoId berkas=${describeTempFiles(tempDir)}")
+        val downloaded = try {
+            if (choice is YouTubeDownloadChoice.Merged) {
+                val alreadyMerged = resolveMergedYtDlpOutput(tempDir, manifest)
+                if (alreadyMerged != null) {
+                    AppLog.info(
+                        "download",
+                        "yt-dlp sudah menggabungkan media=${alreadyMerged.name} ukuran=${alreadyMerged.length()}",
+                    )
+                    alreadyMerged
+                } else {
+                    mergeParts(tempDir)
+                }
+            } else {
+                resolveYtDlpOutput(tempDir, manifest)
+            }
+        } catch (error: Throwable) {
+            if (error is CancellationException) throw error
+            AppLog.error(
+                "download",
+                "hasil yt-dlp tidak siap video=$videoId berkas=${describeTempFiles(tempDir)}",
+                error,
+            )
+            throw error
         }
         val extension = downloaded.extension.lowercase(Locale.US).ifBlank { "mp4" }
         val title = resolvedTitle
@@ -637,40 +724,38 @@ private suspend fun downloadWithYtDlp(
             .ifBlank { "video_$videoId" }
         val fileName =
             "${sanitizeFileName(title)}${qualityLabel(ytDlpFileNameSuffix(choice))}.$extension"
-        val mimeType = mimeTypeForFileExtension(extension, choice is YouTubeDownloadChoice.AudioOnly || choice is YouTubeDownloadChoice.Converted)
+        val mimeType = mimeTypeForFileExtension(
+            extension,
+            choice is YouTubeDownloadChoice.AudioOnly || choice is YouTubeDownloadChoice.Converted,
+        )
         copyFileToMediaStore(context, downloaded, fileName, mimeType, onProgress)
         onProgress(100)
+        AppLog.info("download", "yt-dlp tersimpan video=$videoId file=$fileName ukuran=${downloaded.length()}")
         return fileName
     } finally {
         runCatching { tempDir.deleteRecursively() }
     }
 }
 
-private fun resolveYtDlpOutput(tempDir: File, manifest: File): File {
-    val sidecarExtensions = setOf(
-        "txt", "srt", "vtt", "ass", "lrc", "ttml", "srv1", "srv2", "srv3",
-        "jpg", "jpeg", "png", "webp", "gif", "part", "ytdl",
-    )
-    val fromManifest = manifest.takeIf { it.isFile }
-        ?.readLines()
-        ?.map { it.trim() }
-        ?.lastOrNull { line ->
-            line.isNotEmpty() &&
-                line.substringAfterLast('.', "").lowercase(Locale.US) !in sidecarExtensions
-        }
-        ?.let { path -> File(path).takeIf { file ->
-            file.isFile && file.length() > 0 &&
-                file.canonicalFile.parentFile == tempDir.canonicalFile &&
-                file.name.startsWith("media.")
-        } }
-    if (fromManifest != null) return fromManifest
-    return tempDir.listFiles()
-        ?.filter { file ->
-            file.isFile && file.length() > 0 && file.name.startsWith("media.") &&
-                !file.name.endsWith(".part") && !file.name.endsWith(".ytdl")
-        }
-        ?.maxByOrNull { it.lastModified() }
+internal fun resolveYtDlpOutput(tempDir: File, manifest: File): File {
+    ytDlpManifestFiles(tempDir, manifest).lastOrNull()?.let { return it }
+    return tempDir.listFiles().orEmpty()
+        .filter { isYtDlpOutputFile(it) }
+        .maxByOrNull { it.lastModified() }
         ?: throw IOException("File hasil unduhan yt-dlp tidak ditemukan.")
+}
+
+// Kasus khusus pilihan Merged: bila yt-dlp sendiri sudah menggabungkan video
+// dan audio (nama berkas memuat "+"), berkas itu langsung dipakai. Bila masih
+// terpisah, pemanggil memakai mergeParts.
+internal fun resolveMergedYtDlpOutput(tempDir: File, manifest: File): File? {
+    fun isMergedName(file: File): Boolean =
+        file.name.startsWith("media.") &&
+            file.name.substringBeforeLast('.').contains('+')
+    ytDlpManifestFiles(tempDir, manifest).lastOrNull(::isMergedName)?.let { return it }
+    return tempDir.listFiles().orEmpty()
+        .filter { isYtDlpOutputFile(it) && isMergedName(it) }
+        .maxByOrNull { it.lastModified() }
 }
 
 private suspend fun copyFileToMediaStore(
@@ -680,19 +765,22 @@ private suspend fun copyFileToMediaStore(
     mimeType: String,
     onProgress: (Int) -> Unit,
 ) {
-    val resolver = context.applicationContext.contentResolver
-    val values = ContentValues().apply {
-        put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-        put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-        put(
-            MediaStore.MediaColumns.RELATIVE_PATH,
-            AppSettings.downloadPath,
-        )
-        put(MediaStore.MediaColumns.IS_PENDING, 1)
-    }
-    val itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-        ?: throw IOException("Tidak dapat membuat file unduhan.")
+    val appContext = context.applicationContext
+    val resolver = appContext.contentResolver
+    val downloadLocation = "Download/${AppSettings.folder}"
+    var itemUri: Uri? = null
     try {
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+            put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+            put(
+                MediaStore.MediaColumns.RELATIVE_PATH,
+                AppSettings.downloadPath,
+            )
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: throw IOException("Tidak dapat membuat file unduhan.")
         resolver.openOutputStream(itemUri)?.use { output ->
             source.inputStream().use { input ->
                 val buffer = ByteArray(64 * 1024)
@@ -722,8 +810,14 @@ private suspend fun copyFileToMediaStore(
             null,
         )
     } catch (error: Throwable) {
-        runCatching { resolver.delete(itemUri, null, null) }
-        throw error
+        runCatching { itemUri?.let { resolver.delete(it, null, null) } }
+        if (error is CancellationException) throw error
+        AppLog.error("download", "gagal menyalin ke MediaStore file=$fileName", error)
+        throw if (error is DownloadException) {
+            error
+        } else {
+            DownloadException("Tidak dapat menyimpan file ke $downloadLocation.", error)
+        }
     }
 }
 
@@ -732,6 +826,320 @@ private suspend fun copyFileToMediaStore(
 // yt-dlp is the primary engine and the native stream downloader is the fallback.
 private fun qualityLabel(suffix: String): String =
     suffix.trim('_').replace('_', ' ').let { if (it.isBlank()) "" else " ($it)" }
+
+internal data class AudioConvertPlan(
+    val extension: String,
+    val arguments: List<String>,
+)
+
+internal fun audioConvertPlan(format: String, bitrate: Int): AudioConvertPlan {
+    val normalized = format.trim().lowercase(Locale.US)
+    val (extension, codec) = when (normalized) {
+        "mp3" -> "mp3" to "libmp3lame"
+        "m4a", "aac" -> "m4a" to "aac"
+        "opus" -> "opus" to "libopus"
+        "ogg", "vorbis" -> "ogg" to "libvorbis"
+        "flac" -> "flac" to "flac"
+        "wav" -> "wav" to "pcm_s16le"
+        else -> throw IllegalArgumentException("Format audio tidak didukung: $format")
+    }
+    val arguments = ArrayList<String>()
+    arguments.add("-vn")
+    arguments.add("-c:a")
+    arguments.add(codec)
+    if (bitrate > 0 && normalized != "flac" && normalized != "wav") {
+        arguments.add("-b:a")
+        arguments.add("${bitrate}k")
+    }
+    if (extension == "m4a") {
+        arguments.add("-movflags")
+        arguments.add("+faststart")
+    }
+    return AudioConvertPlan(extension, arguments)
+}
+
+private suspend fun runBundledFfmpeg(
+    context: Context,
+    arguments: List<String>,
+    label: String,
+) {
+    val appContext = context.applicationContext
+    val libDir = File(appContext.noBackupFilesDir, "youtubedl-android/packages/ffmpeg/usr/lib")
+    if (!libDir.isDirectory) {
+        try {
+            com.yausername.ffmpeg.FFmpeg.getInstance().init(appContext)
+        } catch (error: Throwable) {
+            AppLog.error("download", "FFmpeg init gagal label=$label", error)
+            throw DownloadException("Gagal menyiapkan FFmpeg.", error)
+        }
+    }
+    val binary = File(appContext.applicationInfo.nativeLibraryDir, "libffmpeg.so")
+    if (!binary.isFile) {
+        val error = IOException("FFmpeg tidak ditemukan.")
+        AppLog.error("download", "FFmpeg tidak tersedia label=$label", error)
+        throw DownloadException("Gagal menyiapkan FFmpeg.", error)
+    }
+    val command = listOf(
+        binary.absolutePath,
+        "-hide_banner",
+        "-nostdin",
+        "-y",
+        "-loglevel",
+        "error",
+    ) + arguments
+    AppLog.info("download", "FFmpeg mulai label=$label")
+    var processRef: Process? = null
+    var collected = ""
+    val exitCode = try {
+        runInterruptible {
+            val builder = ProcessBuilder(command).redirectErrorStream(true)
+            builder.environment()["LD_LIBRARY_PATH"] =
+                libDir.absolutePath + ":" + appContext.applicationInfo.nativeLibraryDir
+            val process = builder.start()
+            processRef = process
+            collected = process.inputStream.bufferedReader().use { it.readText() }
+            process.waitFor()
+        }
+    } catch (cancelled: CancellationException) {
+        runCatching { processRef?.destroy() }
+        AppLog.warn("download", "FFmpeg dibatalkan label=$label")
+        throw cancelled
+    } catch (error: Throwable) {
+        AppLog.error("download", "FFmpeg gagal dijalankan label=$label", error)
+        throw DownloadException("Gagal memproses media di perangkat.", error)
+    }
+    if (exitCode != 0) {
+        val detail = summarizeCommandError(collected)
+        val error = IOException("FFmpeg keluar dengan kode $exitCode.")
+        AppLog.error("download", "FFmpeg gagal label=$label kode=$exitCode detail=$detail", error)
+        throw DownloadException("Gagal memproses media di perangkat.", error)
+    }
+    AppLog.info("download", "FFmpeg selesai label=$label")
+}
+
+private suspend fun writeNativeStreamToFile(
+    url: String,
+    output: File,
+    onProgress: (Int) -> Unit,
+) {
+    val dataSource = YouTubeHttpDataSourceFactory(
+        rangeParameterEnabled = false,
+        rnParameterEnabled = true,
+    ).createDataSource()
+    try {
+        val dataSpec = DataSpec(Uri.parse(url))
+        val contentLength = dataSource.open(dataSpec)
+        output.outputStream().buffered(64 * 1024).use { stream ->
+            val buffer = ByteArray(64 * 1024)
+            var written = 0L
+            var lastPercent = -1
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val read = dataSource.read(buffer, 0, buffer.size)
+                if (read == C.RESULT_END_OF_INPUT) break
+                if (read <= 0) continue
+                stream.write(buffer, 0, read)
+                written += read
+                if (contentLength != C.LENGTH_UNSET.toLong() && contentLength > 0) {
+                    val percent = ((written * 100) / contentLength).toInt().coerceIn(0, 100)
+                    if (percent != lastPercent) {
+                        lastPercent = percent
+                        onProgress(percent)
+                    }
+                }
+            }
+        }
+    } finally {
+        runCatching { dataSource.close() }
+    }
+}
+
+private fun mergedAudioChoice(
+    resolved: ResolvedYouTubePlayback,
+    choice: YouTubeDownloadChoice.Merged,
+): YouTubeDownloadChoice.AudioOnly {
+    val tracks = audioTracks(resolved.audioStreams)
+    val stream = if (choice.audioItag != null) {
+        tracks.firstOrNull { it.itag == choice.audioItag }
+            ?: throw ExtractionException("Audio pilihan tidak tersedia untuk diunduh.")
+    } else {
+        val preferredMime = if (choice.format == YouTubeVideoFormat.VP9) "audio/webm" else "audio/mp4"
+        tracks.firstOrNull { it.format?.mimeType == preferredMime }
+            ?: tracks.firstOrNull()
+            ?: throw ExtractionException("Audio untuk video ini tidak tersedia untuk diunduh.")
+    }
+    val extension = audioExtensionFor(stream.format?.mimeType.orEmpty())
+    val kbps = (stream.bitrate / 1000).coerceAtLeast(0)
+    return YouTubeDownloadChoice.AudioOnly(stream.itag, extension, kbps)
+}
+
+private suspend fun downloadNativeConverted(
+    context: Context,
+    videoId: String,
+    fallbackTitle: String,
+    resolved: ResolvedYouTubePlayback,
+    choice: YouTubeDownloadChoice.Converted,
+    onProgress: (Int) -> Unit,
+): String {
+    val plan = try {
+        audioConvertPlan(choice.format, choice.bitrate)
+    } catch (error: IllegalArgumentException) {
+        throw DownloadException("Format audio tidak didukung.", error)
+    }
+    val audioChoice = adaptDownloadChoice(resolved, YouTubeDownloadChoice.AudioOnly())
+    val target = resolveYouTubeDownloadStream(resolved, audioChoice)
+    val appContext = context.applicationContext
+    val root = File(appContext.cacheDir, "ytdlp").apply { mkdirs() }
+    val tempDir = File(root, "native_audio_${System.nanoTime()}").apply { mkdirs() }
+    try {
+        val source = File(tempDir, "source.${target.extension}")
+        AppLog.info("download", "fallback audio native mulai video=$videoId ext=${target.extension}")
+        try {
+            writeNativeStreamToFile(target.url, source) { percent ->
+                onProgress((percent * 80) / 100)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            AppLog.error("download", "unduh audio native gagal video=$videoId", error)
+            throw DownloadException("Gagal mengunduh audio. Periksa koneksi internet lalu coba lagi.", error)
+        }
+        if (!source.isFile || source.length() <= 0L) {
+            throw DownloadException("File audio hasil unduhan kosong.")
+        }
+        val converted = File(tempDir, "converted.${plan.extension}")
+        val arguments = ArrayList<String>()
+        arguments.add("-i")
+        arguments.add(source.absolutePath)
+        arguments.addAll(plan.arguments)
+        arguments.add(converted.absolutePath)
+        AppLog.info(
+            "download",
+            "fallback konversi native video=$videoId format=${choice.format} bitrate=${choice.bitrate}",
+        )
+        runBundledFfmpeg(appContext, arguments, "audio-${choice.format}")
+        if (!converted.isFile || converted.length() <= 0L) {
+            throw IOException("Hasil konversi audio kosong.")
+        }
+        val title = resolved.title.ifBlank { fallbackTitle }.ifBlank { "video_$videoId" }
+        val fileName =
+            "${sanitizeFileName(title)}${qualityLabel(ytDlpFileNameSuffix(choice))}.${plan.extension}"
+        val mimeType = mimeTypeForFileExtension(plan.extension, audioOnly = true)
+        copyFileToMediaStore(context, converted, fileName, mimeType) { percent ->
+            onProgress(80 + (percent * 20) / 100)
+        }
+        onProgress(100)
+        AppLog.info(
+            "download",
+            "fallback audio native tersimpan video=$videoId file=$fileName ukuran=${converted.length()}",
+        )
+        return fileName
+    } finally {
+        runCatching { tempDir.deleteRecursively() }
+    }
+}
+
+private suspend fun downloadNativeMerged(
+    context: Context,
+    videoId: String,
+    fallbackTitle: String,
+    resolved: ResolvedYouTubePlayback,
+    choice: YouTubeDownloadChoice.Merged,
+    onProgress: (Int) -> Unit,
+): String {
+    val videoTarget = resolveYouTubeDownloadStream(
+        resolved,
+        YouTubeDownloadChoice.VideoOnly(choice.height, choice.videoItag, choice.format),
+    )
+    val audioTarget = resolveYouTubeDownloadStream(resolved, mergedAudioChoice(resolved, choice))
+    val appContext = context.applicationContext
+    val root = File(appContext.cacheDir, "ytdlp").apply { mkdirs() }
+    val tempDir = File(root, "native_merge_${System.nanoTime()}").apply { mkdirs() }
+    try {
+        val videoFile = File(tempDir, "media.video.${videoTarget.extension}")
+        val audioFile = File(tempDir, "media.audio.${audioTarget.extension}")
+        AppLog.info(
+            "download",
+            "fallback merge native mulai video=$videoId videoExt=${videoTarget.extension} audioExt=${audioTarget.extension}",
+        )
+        try {
+            writeNativeStreamToFile(videoTarget.url, videoFile) { percent ->
+                onProgress((percent * 65) / 100)
+            }
+        } catch (error: Throwable) {
+            if (error is CancellationException) throw error
+            AppLog.error("download", "unduh bagian video native gagal video=$videoId", error)
+            throw error
+        }
+        try {
+            writeNativeStreamToFile(audioTarget.url, audioFile) { percent ->
+                onProgress(65 + (percent * 20) / 100)
+            }
+        } catch (error: Throwable) {
+            if (error is CancellationException) throw error
+            AppLog.error("download", "unduh bagian audio native gagal video=$videoId", error)
+            throw error
+        }
+        if (videoFile.length() <= 0L || audioFile.length() <= 0L) {
+            throw IOException("Berkas bagian video atau audio kosong.")
+        }
+        val merged = try {
+            mergeParts(tempDir)
+        } catch (error: Throwable) {
+            if (error is CancellationException) throw error
+            AppLog.warn(
+                "download",
+                "MediaMuxer gagal, mencoba FFmpeg video=$videoId",
+                error,
+            )
+            val extension = if (choice.format == YouTubeVideoFormat.VP9) {
+                "webm"
+            } else if (videoTarget.extension == "webm") {
+                "webm"
+            } else {
+                "mp4"
+            }
+            val ffmpegOutput = File(tempDir, "ffmpeg_merged.$extension")
+            val arguments = ArrayList<String>()
+            arguments.add("-i")
+            arguments.add(videoFile.absolutePath)
+            arguments.add("-i")
+            arguments.add(audioFile.absolutePath)
+            arguments.add("-map")
+            arguments.add("0:v:0")
+            arguments.add("-map")
+            arguments.add("1:a:0")
+            arguments.add("-c")
+            arguments.add("copy")
+            if (extension == "mp4") {
+                arguments.add("-movflags")
+                arguments.add("+faststart")
+            }
+            arguments.add(ffmpegOutput.absolutePath)
+            runBundledFfmpeg(appContext, arguments, "merge-$videoId")
+            if (!ffmpegOutput.isFile || ffmpegOutput.length() <= 0L) {
+                throw IOException("Hasil penggabungan FFmpeg kosong.")
+            }
+            ffmpegOutput
+        }
+        val extension = if (merged.extension.equals("webm", ignoreCase = true)) "webm" else "mp4"
+        val title = resolved.title.ifBlank { fallbackTitle }.ifBlank { "video_$videoId" }
+        val fileName =
+            "${sanitizeFileName(title)}${qualityLabel(ytDlpFileNameSuffix(choice))}.$extension"
+        val mimeType = mimeTypeForFileExtension(extension, audioOnly = false)
+        copyFileToMediaStore(context, merged, fileName, mimeType) { percent ->
+            onProgress(85 + (percent * 15) / 100)
+        }
+        onProgress(100)
+        AppLog.info(
+            "download",
+            "fallback merge native tersimpan video=$videoId file=$fileName ukuran=${merged.length()}",
+        )
+        return fileName
+    } finally {
+        runCatching { tempDir.deleteRecursively() }
+    }
+}
 
 // Semua unduhan lewat sini supaya tercatat di daftar dan notifikasi.
 @UnstableApi
@@ -745,6 +1153,7 @@ internal suspend fun downloadYouTubeVideo(
 ): String {
     val id = DownloadTracker.start(context.applicationContext, fallbackTitle.ifBlank { videoId })
     var fileName: String? = null
+    var failureMessage: String? = null
     try {
         val saved = DownloadTracker.slots.withPermit {
             downloadYouTubeVideoFile(context, videoId, fallbackTitle, preferredHeight, choice) { percent ->
@@ -754,8 +1163,19 @@ internal suspend fun downloadYouTubeVideo(
         }
         fileName = saved
         return saved
+    } catch (cancelled: CancellationException) {
+        failureMessage = "Dibatalkan"
+        throw cancelled
+    } catch (error: Throwable) {
+        failureMessage = youtubePlaybackErrorMessage(error)
+        AppLog.error(
+            "download",
+            "unduhan gagal video=$videoId pilihan=$choice pesan=$failureMessage",
+            error,
+        )
+        throw error
     } finally {
-        DownloadTracker.finish(id, fileName)
+        DownloadTracker.finish(id, fileName, failureMessage)
     }
 }
 
@@ -772,10 +1192,12 @@ private suspend fun downloadYouTubeVideoFile(
         YouTubeStreamResolver.resolve(videoId)
     } catch (cancelled: CancellationException) {
         throw cancelled
-    } catch (_: Throwable) {
+    } catch (error: Throwable) {
+        AppLog.warn("download", "resolusi awal gagal video=$videoId", error)
         null
     }
     val adapted = resolved?.let { adaptDownloadChoice(it, choice) } ?: choice
+    var ytDlpFailure: Throwable? = null
     val ytDlpFileName = try {
         downloadWithYtDlp(
             context = context,
@@ -788,23 +1210,94 @@ private suspend fun downloadYouTubeVideoFile(
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (error: Throwable) {
-        android.util.Log.w("StreamHub", "yt-dlp gagal, pakai pengunduh cadangan", error)
-        // Pilihan dari daftar tidak boleh diganti diam-diam. Preferensi (kualitas
-        // cepat) boleh turun ke stream gabungan; nama file memuat kualitas aslinya.
-        if (choice is YouTubeDownloadChoice.Converted || choice is YouTubeDownloadChoice.Merged && choice.videoItag != null) {
-            throw IOException("yt-dlp gagal mengunduh video.", error)
-        }
+        ytDlpFailure = error
+        AppLog.warn(
+            "download",
+            "yt-dlp gagal, mencoba pengunduh cadangan video=$videoId pilihan=$adapted",
+            error.cause ?: error,
+        )
         null
     }
     if (ytDlpFileName != null) return@withContext ytDlpFileName
-    val actualResolved = resolved ?: YouTubeStreamResolver.resolve(videoId)
-    // Pengunduh cadangan tidak bisa menggabungkan video dan audio.
-    val fallbackChoice = when (adapted) {
-        is YouTubeDownloadChoice.Merged -> YouTubeDownloadChoice.VideoWithAudio()
-        is YouTubeDownloadChoice.AudioOnly -> adaptDownloadChoice(actualResolved, adapted)
-        else -> adapted
+    val actualResolved = try {
+        resolved ?: YouTubeStreamResolver.resolve(videoId)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Throwable) {
+        AppLog.error("download", "resolusi cadangan gagal video=$videoId", error)
+        throw DownloadException("Gagal memuat video untuk diunduh.", ytDlpFailure ?: error)
     }
-    downloadWithNativeStream(context, videoId, fallbackTitle, actualResolved, fallbackChoice, onProgress)
+    val effectiveChoice = try {
+        adaptDownloadChoice(actualResolved, choice)
+    } catch (error: Throwable) {
+        AppLog.warn("download", "penyesuaian kualitas gagal video=$videoId", error)
+        choice
+    }
+    when (effectiveChoice) {
+        is YouTubeDownloadChoice.Converted -> {
+            return@withContext try {
+                downloadNativeConverted(
+                    context = context,
+                    videoId = videoId,
+                    fallbackTitle = fallbackTitle,
+                    resolved = actualResolved,
+                    choice = effectiveChoice,
+                    onProgress = onProgress,
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                AppLog.error("download", "fallback konversi native gagal video=$videoId", error)
+                if (error is DownloadException) throw error
+                val message = (error as? ExtractionException)?.message
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "Gagal mengonversi audio di perangkat ini."
+                throw DownloadException(message, ytDlpFailure ?: error)
+            }
+        }
+        is YouTubeDownloadChoice.Merged -> {
+            try {
+                return@withContext downloadNativeMerged(
+                    context = context,
+                    videoId = videoId,
+                    fallbackTitle = fallbackTitle,
+                    resolved = actualResolved,
+                    choice = effectiveChoice,
+                    onProgress = onProgress,
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                AppLog.error("download", "fallback merge native gagal video=$videoId", error)
+                // Pilihan dari daftar tidak boleh diganti diam-diam. Preferensi
+                // (kualitas cepat) boleh turun ke stream gabungan.
+                if (choice is YouTubeDownloadChoice.Merged && choice.videoItag != null) {
+                    val message = (error as? ExtractionException)?.message
+                        ?.takeIf { it.isNotBlank() }
+                        ?: "Gagal mengunduh dan menggabungkan video di perangkat ini."
+                    throw DownloadException(message, ytDlpFailure ?: error)
+                }
+                AppLog.warn("download", "preferensi kualitas turun ke stream gabungan video=$videoId")
+            }
+        }
+        else -> Unit
+    }
+    val fallbackChoice = when (effectiveChoice) {
+        is YouTubeDownloadChoice.Merged -> YouTubeDownloadChoice.VideoWithAudio()
+        else -> effectiveChoice
+    }
+    try {
+        downloadWithNativeStream(context, videoId, fallbackTitle, actualResolved, fallbackChoice, onProgress)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Throwable) {
+        AppLog.error("download", "unduhan native gagal video=$videoId pilihan=$fallbackChoice", error)
+        if (error is DownloadException) throw error
+        if (ytDlpFailure != null) {
+            throw DownloadException("Gagal mengunduh video. Coba lagi atau periksa koneksi internet.", error)
+        }
+        throw error
+    }
 }
 
 @UnstableApi
@@ -823,6 +1316,11 @@ private suspend fun downloadWithNativeStream(
     val fileName =
         "${sanitizeFileName(title)}${qualityLabel(target.fileNameSuffix)}.${target.extension}"
     val mimeType = target.mimeType
+    val downloadLocation = "Download/${AppSettings.folder}"
+    AppLog.info(
+        "download",
+        "unduhan native mulai video=$videoId pilihan=$choice ekstensi=${target.extension}",
+    )
 
     val resolver = context.applicationContext.contentResolver
     val values = ContentValues().apply {
@@ -835,9 +1333,14 @@ private suspend fun downloadWithNativeStream(
         put(MediaStore.MediaColumns.IS_PENDING, 1)
     }
     val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
-    val itemUri = resolver.insert(collection, values)
-        ?: throw IOException("Tidak dapat membuat file unduhan.")
+    val itemUri = try {
+        resolver.insert(collection, values)
+    } catch (error: Throwable) {
+        AppLog.error("download", "gagal membuat entri MediaStore file=$fileName", error)
+        throw DownloadException("Tidak dapat menyimpan file ke $downloadLocation.", error)
+    } ?: throw DownloadException("Tidak dapat menyimpan file ke $downloadLocation.")
 
+    var savedBytes = 0L
     return try {
         resolver.openOutputStream(itemUri)?.use { output ->
             val dataSource = YouTubeHttpDataSourceFactory(
@@ -865,19 +1368,29 @@ private suspend fun downloadWithNativeStream(
                         }
                     }
                 }
+                savedBytes = written
             } finally {
                 runCatching { dataSource.close() }
             }
-        } ?: throw IOException("Tidak dapat membuka file unduhan.")
+        } ?: throw DownloadException("Tidak dapat menyimpan file ke $downloadLocation.")
         val done = ContentValues().apply {
             put(MediaStore.MediaColumns.IS_PENDING, 0)
         }
-        resolver.update(itemUri, done, null, null)
+        try {
+            resolver.update(itemUri, done, null, null)
+        } catch (error: Exception) {
+            AppLog.error("download", "gagal finalisasi file MediaStore file=$fileName", error)
+            throw DownloadException("Tidak dapat menyimpan file ke $downloadLocation.", error)
+        }
         onProgress(100)
+        AppLog.info("download", "unduhan native tersimpan video=$videoId file=$fileName ukuran=$savedBytes")
         fileName
     } catch (error: Throwable) {
         runCatching { resolver.delete(itemUri, null, null) }
         if (error is CancellationException) throw error
-        throw error
+        if (error is DownloadException) throw error
+        if (error is androidx.media3.datasource.HttpDataSource.HttpDataSourceException) throw error
+        AppLog.error("download", "gagal menulis file MediaStore file=$fileName", error)
+        throw DownloadException("Tidak dapat menyimpan file ke $downloadLocation.", error)
     }
 }

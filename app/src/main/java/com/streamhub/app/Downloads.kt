@@ -75,12 +75,13 @@ internal data class DownloadItem(
     val percent: Int = 0,
     val done: Boolean = false,
     val failed: Boolean = false,
+    val error: String? = null,
 ) {
     val running: Boolean get() = !done && !failed
     val status: String
         get() = when {
             done -> "Selesai • Download/${AppSettings.folder}"
-            failed -> "Gagal"
+            failed -> "Gagal" + (error?.takeIf { it.isNotBlank() }?.let { ": ${it.take(120)}" } ?: "")
             percent >= 99 -> "Menyimpan..."
             percent > 0 -> "Mengunduh $percent%"
             else -> "Menyiapkan..."
@@ -100,13 +101,18 @@ internal object DownloadTracker {
     @UnstableApi
     fun enqueue(context: Context, videoId: String, title: String, choice: YouTubeDownloadChoice) {
         val app = context.applicationContext
-        if (AppSettings.blocksDownload(app)) return
+        if (AppSettings.blocksDownload(app)) {
+            AppLog.info("download", "unduhan dilewati karena pengaturan jaringan video=$videoId")
+            return
+        }
+        AppLog.info("download", "antre unduhan video=$videoId pilihan=$choice")
         scope.launch {
             val message = try {
                 "Tersimpan: " + downloadYouTubeVideo(app, videoId, title, choice = choice)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
+                AppLog.error("download", "antrean unduhan gagal video=$videoId", error)
                 youtubePlaybackErrorMessage(error)
             }
             Toast.makeText(app, message, Toast.LENGTH_LONG).show()
@@ -117,9 +123,11 @@ internal object DownloadTracker {
     fun enqueuePlaylist(context: Context, url: String) {
         val app = context.applicationContext
         Toast.makeText(app, "Memuat daftar playlist...", Toast.LENGTH_SHORT).show()
+        AppLog.info("download", "memuat playlist untuk diunduh")
         scope.launch {
             try {
                 val entries = withContext(Dispatchers.IO) { YouTubePlaylistLoader.load(url) }
+                AppLog.info("download", "playlist berisi ${entries.size} video")
                 if (entries.isEmpty()) {
                     Toast.makeText(app, "Playlist kosong.", Toast.LENGTH_LONG).show()
                 }
@@ -129,6 +137,7 @@ internal object DownloadTracker {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
+                AppLog.error("download", "gagal memuat playlist untuk diunduh", error)
                 Toast.makeText(app, youtubePlaybackErrorMessage(error), Toast.LENGTH_LONG).show()
             }
         }
@@ -154,8 +163,12 @@ internal object DownloadTracker {
 
     fun progress(id: Int, percent: Int) = update(id) { it.copy(percent = percent.coerceIn(0, 100)) }
 
-    fun finish(id: Int, fileName: String?) = update(id) {
-        if (fileName == null) it.copy(failed = true) else it.copy(title = fileName, done = true)
+    fun finish(id: Int, fileName: String?, failure: String? = null) = update(id) {
+        if (fileName == null) {
+            it.copy(failed = true, error = failure?.takeIf { message -> message.isNotBlank() })
+        } else {
+            it.copy(title = fileName, done = true)
+        }
     }
 
     fun clearFinished() {

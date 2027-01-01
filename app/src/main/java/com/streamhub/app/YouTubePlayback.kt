@@ -73,6 +73,8 @@ internal fun pickAudio(tracks: List<TrackOption>): TrackOption? {
 }
 
 internal fun youtubePlaybackErrorMessage(error: Throwable): String = when (error) {
+    is DownloadException ->
+        error.message?.takeIf { it.isNotBlank() } ?: "Gagal mengunduh video."
     is ReCaptchaException ->
         "YouTube meminta verifikasi. Coba lagi beberapa saat lagi."
     is AgeRestrictedContentException ->
@@ -230,8 +232,11 @@ internal object YouTubeStreamResolver {
             // Video made-for-kids ditolak client VISIONOS milik extractor. Coba client
             // IOS_PRODUCER yang masih melayani video tersebut.
             try {
+                AppLog.info("playback", "resolusi utama ditolak, mencoba cadangan video=$videoId")
                 YouTubeIosFallbackResolver.resolve(videoId)
-            } catch (_: Exception) {
+            } catch (fallbackError: Exception) {
+                if (fallbackError is kotlinx.coroutines.CancellationException) throw fallbackError
+                AppLog.warn("playback", "resolusi cadangan juga gagal video=$videoId", fallbackError)
                 throw error
             }
         }
@@ -401,7 +406,11 @@ internal class NewPipeDownloader : Downloader() {
             }
             if (code == 429) {
                 connection.disconnect()
+                AppLog.warn("network", "YouTube membatasi permintaan (HTTP 429)")
                 throw ReCaptchaException("reCaptcha Challenge requested", currentUrl)
+            }
+            if (code !in 200..299) {
+                AppLog.warn("network", "permintaan YouTube gagal HTTP $code")
             }
 
             val responseHeaders = HashMap<String, List<String>>()

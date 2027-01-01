@@ -29,6 +29,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -319,6 +320,9 @@ private fun FileRow(file: LocalFile, onPlay: () -> Unit, onDeleted: () -> Unit) 
                     onClick = {
                         confirm = false
                         val deleted = runCatching { context.contentResolver.delete(file.uri, null, null) }
+                        deleted.exceptionOrNull()?.let { error ->
+                            AppLog.warn("library", "gagal menghapus file=${file.name}", error)
+                        }
                         if (deleted.getOrDefault(0) > 0) {
                             onDeleted()
                         } else {
@@ -335,7 +339,10 @@ private fun FileRow(file: LocalFile, onPlay: () -> Unit, onDeleted: () -> Unit) 
 @Composable
 internal fun SettingsScreen(padding: PaddingValues) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     var folderInput by remember { mutableStateOf(AppSettings.folder) }
+    var showLog by remember { mutableStateOf(false) }
+    var logText by remember { mutableStateOf("") }
     fun setParallel(value: Int) {
         AppSettings.parallel = value.coerceIn(1, 5)
         DownloadTracker.slots = Semaphore(AppSettings.parallel)
@@ -396,11 +403,54 @@ internal fun SettingsScreen(padding: PaddingValues) {
                 },
             ) { SettingLine(Icons.Default.History, "Hapus riwayat pencarian", "Dipakai untuk rekomendasi beranda") }
         }
+        Group("Diagnostik") {
+            Box(
+                Modifier.clickable {
+                    logText = AppLog.snapshot()
+                    showLog = true
+                },
+            ) {
+                SettingLine(
+                    Icons.Default.BugReport,
+                    "Log diagnostik",
+                    "Catatan aktivitas dan kegagalan (URL dan token disamarkan)",
+                )
+            }
+        }
         Row(Modifier.fillMaxWidth(), Arrangement.Center, Alignment.CenterVertically) {
             Image(painterResource(R.drawable.ic_streamhub_logo), null, Modifier.size(28.dp))
             Spacer(Modifier.width(8.dp))
             Text("STREAMHUB", color = ColorMuted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         }
+    }
+    if (showLog) {
+        AlertDialog(
+            onDismissRequest = { showLog = false },
+            title = { Text("Log diagnostik") },
+            text = {
+                Box(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                    Text(logText, color = ColorTextPrimary, fontSize = 11.sp)
+                }
+            },
+            confirmButton = { TextButton(onClick = { showLog = false }) { Text("Tutup") } },
+            dismissButton = {
+                Row {
+                    TextButton(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(logText))
+                            Toast.makeText(context, "Log disalin", Toast.LENGTH_SHORT).show()
+                        },
+                    ) { Text("Salin") }
+                    TextButton(
+                        onClick = {
+                            AppLog.clear()
+                            logText = AppLog.snapshot()
+                            Toast.makeText(context, "Log dihapus", Toast.LENGTH_SHORT).show()
+                        },
+                    ) { Text("Hapus") }
+                }
+            },
+        )
     }
 }
 

@@ -73,8 +73,9 @@ internal object YouTubePlaybackBuilder {
                 )
                 return DashMediaSource.Factory(DefaultDashChunkSource.Factory(factory), factory)
                     .createMediaSource(manifest, MediaItem.fromUri(url))
-            } catch (_: Exception) {
+            } catch (error: Exception) {
                 // Fall back to a progressive source below.
+                AppLog.warn("playback", "manifest DASH gagal dibuat, memakai progressive", error)
             }
         }
         return buildProgressiveMediaSource(url)

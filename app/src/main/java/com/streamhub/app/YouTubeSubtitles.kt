@@ -1,5 +1,6 @@
 package com.streamhub.app
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.IOException
@@ -147,18 +148,33 @@ internal fun activeSubtitleCue(cues: List<SubtitleCue>, positionMs: Long): Strin
 
 internal suspend fun fetchYouTubeSubtitle(url: String): List<SubtitleCue> =
     withContext(Dispatchers.IO) {
-        val trimmed = url.trim()
-        if (trimmed.isEmpty()) throw IOException("URL teks kosong.")
-        val vttUrl = subtitleFetchUrl(trimmed)
-        val vttBody = fetchSubtitleBody(vttUrl)
-        val cues = parseSubtitleCues(vttBody)
-        if (cues.isNotEmpty()) return@withContext cues
-        if (vttUrl != trimmed) {
-            val fallbackBody = runCatching { fetchSubtitleBody(trimmed) }.getOrNull().orEmpty()
-            val fallbackCues = parseSubtitleCues(fallbackBody)
-            if (fallbackCues.isNotEmpty()) return@withContext fallbackCues
+        try {
+            val trimmed = url.trim()
+            if (trimmed.isEmpty()) throw IOException("URL teks kosong.")
+            val vttUrl = subtitleFetchUrl(trimmed)
+            val vttBody = fetchSubtitleBody(vttUrl)
+            val cues = parseSubtitleCues(vttBody)
+            if (cues.isNotEmpty()) return@withContext cues
+            if (vttUrl != trimmed) {
+                val fallbackBody = try {
+                    fetchSubtitleBody(trimmed)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    AppLog.warn("subtitle", "format teks cadangan gagal dimuat", error)
+                    ""
+                }
+                val fallbackCues = parseSubtitleCues(fallbackBody)
+                if (fallbackCues.isNotEmpty()) return@withContext fallbackCues
+            }
+            AppLog.warn("subtitle", "isi teks kosong atau tidak dikenali")
+            emptyList()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            AppLog.warn("subtitle", "gagal memuat teks", error)
+            throw error
         }
-        emptyList()
     }
 
 private fun fetchSubtitleBody(url: String): String {

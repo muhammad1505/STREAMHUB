@@ -60,8 +60,9 @@ internal object YouTubeIosFallbackResolver {
             throw error
         } catch (error: ExtractionException) {
             throw error
-        } catch (_: Exception) {
-            throw ExtractionException("Gagal membaca stream cadangan YouTube.")
+        } catch (error: Exception) {
+            AppLog.warn("playback", "gagal membaca stream cadangan video=$videoId", error)
+            throw ExtractionException("Gagal membaca stream cadangan YouTube.", error)
         }
     }
 

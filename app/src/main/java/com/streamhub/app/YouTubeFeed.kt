@@ -81,7 +81,8 @@ internal fun parseSearchHtml(html: String): List<YoutubeVideo> {
         val videos = ArrayList<YoutubeVideo>()
         collectVideos(root, videos, HashSet(), MAX_VIDEO_RESULTS)
         videos
-    } catch (_: Exception) {
+    } catch (error: Exception) {
+        AppLog.warn("feed", "gagal membaca data pencarian YouTube", error)
         emptyList()
     }
 }

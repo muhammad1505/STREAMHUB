@@ -93,7 +93,8 @@ internal object YouTubeHomeLoader {
             searchVideos(query, 20).shuffled().take(limit)
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            AppLog.warn("feed", "pencarian video gagal query=$query", error)
             emptyList()
         }
 
@@ -102,7 +103,8 @@ internal object YouTubeHomeLoader {
             searchPlaylists(query, mixOnly)
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            AppLog.warn("feed", "pencarian playlist gagal query=$query mix=$mixOnly", error)
             emptyList()
         }
 

@@ -167,6 +167,8 @@ class MainActivity : ComponentActivity() {
         installSplashScreen()
         super.onCreate(savedInstanceState)
         AppSettings.load(this)
+        AppLog.init(this)
+        AppLog.info("app", "STREAMHUB dimulai")
         setContent { StreamHubApp() }
     }
 }
@@ -221,7 +223,8 @@ fun StreamHubApp() {
             feedLoading = false
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            AppLog.error("feed", "gagal memuat feed query=$feedQuery", error)
             feedError = "Gagal memuat video. Periksa koneksi internet lalu coba lagi."
             feedLoading = false
         }
@@ -350,6 +353,7 @@ fun StreamHubApp() {
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (error: Exception) {
+                                AppLog.error("download", "gagal memuat opsi unduhan video=${video.id}", error)
                                 Toast.makeText(context, youtubePlaybackErrorMessage(error), Toast.LENGTH_LONG).show()
                             }
                         }
@@ -1083,6 +1087,11 @@ private fun DirectMediaPane(request: PlaybackRequest) {
     }
     val exoPlayer = remember(request) {
         ExoPlayer.Builder(context).build().apply {
+            addListener(object : Player.Listener {
+                override fun onPlayerError(error: PlaybackException) {
+                    AppLog.warn("playback", "pemutar media langsung gagal", error)
+                }
+            })
             setMediaItem(MediaItem.fromUri(mediaUri))
             prepare()
             playWhenReady = true
@@ -1159,6 +1168,7 @@ private fun YouTubePlayerScreen(
         ExoPlayer.Builder(context).build().apply {
             addListener(object : Player.Listener {
                 override fun onPlayerError(error: PlaybackException) {
+                    AppLog.warn("playback", "ExoPlayer gagal memutar video=${video.id}", error)
                     status = YouTubePlaybackUi.Error(youtubePlaybackErrorMessage(error))
                 }
 
@@ -1226,6 +1236,7 @@ private fun YouTubePlayerScreen(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
+            AppLog.error("playback", "gagal memutar video=${video.id}", error)
             status = YouTubePlaybackUi.Error(youtubePlaybackErrorMessage(error))
         }
     }
@@ -1243,7 +1254,8 @@ private fun YouTubePlayerScreen(
             )
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            AppLog.warn("comments", "gagal memuat komentar video=${video.id}", error)
             comments = YouTubeCommentsState(
                 loading = false,
                 error = "Komentar tidak dapat dimuat.",
@@ -1266,6 +1278,7 @@ private fun YouTubePlayerScreen(
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
+                    AppLog.warn("playback", "gagal mengganti sumber video=${video.id} height=$height", error)
                     onError()
                     Toast.makeText(context, youtubePlaybackErrorMessage(error), Toast.LENGTH_SHORT).show()
                 }
@@ -1303,7 +1316,12 @@ private fun YouTubePlayerScreen(
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
-                } catch (_: Exception) {
+                } catch (error: Exception) {
+                    AppLog.warn(
+                        "subtitle",
+                        "gagal memuat teks video=${video.id} bahasa=${subtitle.language}",
+                        error,
+                    )
                     Toast.makeText(
                         context,
                         "Teks untuk video ini tidak dapat dimuat.",
@@ -1373,7 +1391,8 @@ private fun YouTubePlayerScreen(
                     )
                 } catch (cancelled: CancellationException) {
                     throw cancelled
-                } catch (_: Exception) {
+                } catch (error: Exception) {
+                    AppLog.warn("comments", "gagal memuat komentar berikutnya video=${video.id}", error)
                     comments = comments.copy(
                         loadingMore = false,
                         error = "Gagal memuat komentar berikutnya.",
@@ -2316,7 +2335,8 @@ private fun YouTubePlaylistScreen(
             loading = false
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            AppLog.warn("playlist", "gagal memuat playlist", error)
             error = "Gagal memuat playlist. Periksa koneksi internet lalu coba lagi."
             loading = false
         }
@@ -2605,8 +2625,10 @@ private fun enqueueDownload(context: Context, url: String) {
             .setAllowedOverMetered(!AppSettings.wifiOnly)
         val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
         manager.enqueue(request)
+        AppLog.info("download", "DownloadManager memulai file=$fileName")
         Toast.makeText(context, "Unduhan dimulai", Toast.LENGTH_SHORT).show()
-    } catch (_: Exception) {
+    } catch (error: Exception) {
+        AppLog.error("download", "DownloadManager gagal memulai unduhan", error)
         Toast.makeText(context, "Gagal memulai unduhan", Toast.LENGTH_SHORT).show()
     }
 }
