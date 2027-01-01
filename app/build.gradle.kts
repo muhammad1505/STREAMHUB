@@ -45,12 +45,6 @@ android {
         targetSdk = 35
         versionCode = 2
         versionName = "0.0.1"
-        // yt-dlp + Python hanya untuk ABI ponsel yang umum agar APK tidak
-        // membawa library x86 yang tidak dipakai perangkat pengguna.
-        ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
-        }
-
         // Aplikasi membawa teksnya sendiri; membatasi locale membuang
         // terjemahan AndroidX yang tidak terpakai.
         resourceConfigurations += listOf("in", "id")
@@ -102,6 +96,16 @@ android {
         includeInBundle = false
     }
 
+    // Satu APK per ABI: ponsel tidak ikut membawa Python dan FFmpeg untuk CPU lain.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = false
+        }
+    }
+
     packaging {
         // youtubedl-android mengekstrak Python dari folder native library,
         // jadi file .so harus disimpan sebagai library lama yang diekstrak.
@@ -143,10 +147,7 @@ dependencies {
     implementation("androidx.media3:media3-session:1.5.1")
     // Extractor pihak ketiga untuk mengambil URL stream YouTube tanpa iklan.
     implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.1")
-    // Mesin unduhan yt-dlp dengan runtime Python bawaan. FFmpeg tidak ikut
-    // dipasang agar ukuran APK tetap terkendali; penggabungan video+audio
-    // memakai stream muxed, sisanya unduhan file tunggal.
-    // FFmpeg untuk konversi format dan bitrate audio.
+    // Mesin unduhan yt-dlp (runtime Python) dan FFmpeg untuk konversi audio.
     implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
     implementation("io.github.junkfood02.youtubedl-android:library:0.18.1") {
         exclude(group = "androidx.appcompat", module = "appcompat")

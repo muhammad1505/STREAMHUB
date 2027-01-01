@@ -102,21 +102,23 @@ jobs:
 
       - name: Report release APK size
         run: |
-          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
-          ls -lh "$APK"
-          echo "APK bytes: $(stat -c %s "$APK")"
+          for APK in app/build/outputs/apk/release/*.apk; do
+            ls -lh "$APK"
+            echo "APK bytes: $(stat -c %s "$APK")"
+          done
 
       - name: Verify APK signature
         run: |
           set -euo pipefail
-          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           APKSIGNER=$(find "$SDK/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -1)
           if [ -z "$APKSIGNER" ]; then
             echo "apksigner tidak ditemukan; signature rilis tidak dapat diverifikasi."
             exit 1
           fi
-          "$APKSIGNER" verify --print-certs "$APK"
+          for APK in app/build/outputs/apk/release/*.apk; do
+            "$APKSIGNER" verify --print-certs "$APK"
+          done
 
       - name: Upload release APK (manual)
         if: github.event_name == 'workflow_dispatch'
@@ -134,10 +136,14 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
-          ASSET="streamhub-${TAG}.apk"
-          cp "$APK" "$ASSET"
-          sha256sum "$ASSET" > SHA256SUMS
+          ASSETS=()
+          for APK in app/build/outputs/apk/release/*.apk; do
+            ABI=$(basename "$APK" -release.apk)
+            ASSET="streamhub-${TAG}-${ABI#app-}.apk"
+            cp "$APK" "$ASSET"
+            ASSETS+=("$ASSET")
+          done
+          sha256sum "${ASSETS[@]}" > SHA256SUMS
 
           VERSION="${TAG#v}"
           awk -v heading="## Rilis ${VERSION}" '
@@ -155,7 +161,7 @@ jobs:
           fi
 
           if gh release view "$TAG" > /dev/null 2>&1; then
-            gh release upload "$TAG" "$ASSET" SHA256SUMS --clobber
+            gh release upload "$TAG" "${ASSETS[@]}" SHA256SUMS --clobber
             if [ -s release-notes.md ]; then
               gh release edit "$TAG" --notes-file release-notes.md
             fi
@@ -163,13 +169,13 @@ jobs:
               gh release edit "$TAG" --prerelease
             fi
           elif [ -s release-notes.md ]; then
-            gh release create "$TAG" "$ASSET" SHA256SUMS \
+            gh release create "$TAG" "${ASSETS[@]}" SHA256SUMS \
               --title "STREAMHUB $TAG" \
               --notes-file release-notes.md \
               --verify-tag \
               $PRERELEASE_ARG
           else
-            gh release create "$TAG" "$ASSET" SHA256SUMS \
+            gh release create "$TAG" "${ASSETS[@]}" SHA256SUMS \
               --title "STREAMHUB $TAG" \
               --generate-notes \
               --verify-tag \
