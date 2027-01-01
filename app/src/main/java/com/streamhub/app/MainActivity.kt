@@ -2335,8 +2335,8 @@ private fun YouTubePlaylistScreen(
             loading = false
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (error: Exception) {
-            AppLog.warn("playlist", "gagal memuat playlist", error)
+        } catch (cause: Exception) {
+            AppLog.warn("playlist", "gagal memuat playlist", cause)
             error = "Gagal memuat playlist. Periksa koneksi internet lalu coba lagi."
             loading = false
         }
