@@ -148,7 +148,13 @@ dependencies {
     // Extractor pihak ketiga untuk mengambil URL stream YouTube tanpa iklan.
     implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.1")
     // Mesin unduhan yt-dlp (runtime Python) dan FFmpeg untuk konversi audio.
-    implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
+    // Job release membangun FFmpeg slim; tanpa file itu (test/lokal) pakai versi penuh.
+    val slimFfmpeg = file("libs/ffmpeg-0.18.1-slim16k.aar")
+    if (slimFfmpeg.exists()) {
+        implementation(files(slimFfmpeg))
+    } else {
+        implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
+    }
     implementation("io.github.junkfood02.youtubedl-android:library:0.18.1") {
         exclude(group = "androidx.appcompat", module = "appcompat")
     }

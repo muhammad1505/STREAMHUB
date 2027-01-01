@@ -66,6 +66,25 @@ jobs:
       - name: Verify bundled yt-dlp engine asset
         run: python3 scripts/verify_engine_asset.py
 
+      - name: Install NDK and CMake
+        run: echo y | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.1.12297006" "cmake;3.22.1" > /dev/null
+
+      - name: Cache slim FFmpeg
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            build/slim-ffmpeg
+            app/libs/ffmpeg-0.18.1-slim16k.aar
+          key: slim-ffmpeg-${{ runner.os }}-${{ hashFiles('scripts/build_slim_ffmpeg.sh', 'scripts/package_slim_ffmpeg.py') }}
+
+      - name: Build slim FFmpeg
+        run: |
+          mkdir -p app/libs
+          bash scripts/build_slim_ffmpeg.sh
+
+      - name: Slim youtubedl runtime
+        run: python3 scripts/patch_youtubedl_aar.py
+
       - name: Verify release metadata
         run: |
           set -euo pipefail

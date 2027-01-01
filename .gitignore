@@ -15,3 +15,5 @@ keystore.properties
 *.apk
 SHA256SUMS
 Screenshot_*
+app/libs/*.aar
+__pycache__/
