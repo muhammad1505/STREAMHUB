@@ -45,6 +45,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.*
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -165,6 +166,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
+        AppSettings.load(this)
         setContent { StreamHubApp() }
     }
 }
@@ -264,8 +266,24 @@ fun StreamHubApp() {
         DownloadTracker.enqueuePlaylist(context, playlistUrl)
     }
 
+    val light = AppSettings.theme == "Terang"
+    val barColor = ColorBackground.toArgb()
+    val rootView = androidx.compose.ui.platform.LocalView.current
+    SideEffect {
+        val window = (rootView.context as? android.app.Activity)?.window ?: return@SideEffect
+        @Suppress("DEPRECATION")
+        run {
+            window.statusBarColor = barColor
+            window.navigationBarColor = barColor
+        }
+        WindowCompat.getInsetsController(window, rootView).run {
+            isAppearanceLightStatusBars = light
+            isAppearanceLightNavigationBars = light
+        }
+    }
+
     MaterialTheme(
-        colorScheme = darkColorScheme(
+        colorScheme = (if (light) androidx.compose.material3.lightColorScheme() else darkColorScheme()).copy(
             primary = ColorAccent,
             onPrimary = Color.White,
             background = ColorBackground,
@@ -338,7 +356,7 @@ fun StreamHubApp() {
                     onPlayUrl = { url -> activePlayback = PlaybackRequest.Direct(url) },
                     onDownload = { url -> enqueueDownload(context, url) },
                     onDownloadYouTubeVideo = { videoId ->
-                        startYouTubeVideoDownload(videoId, "", YouTubeDownloadChoice.VideoWithAudio())
+                        startYouTubeVideoDownload(videoId, "", AppSettings.defaultChoice())
                     },
                     onDownloadYouTubePlaylist = { url ->
                         startYouTubePlaylistDownload(url)
@@ -1008,7 +1026,7 @@ private fun LibraryScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        ScreenHeader("Library", "File di Download/STREAMHUB")
+        ScreenHeader("Library", "File di Download/${AppSettings.folder}")
         LibraryFiles(onPlay)
         FlatPanel {
             Text(
@@ -1061,6 +1079,7 @@ private fun SettingsScreen(padding: PaddingValues) {
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         ScreenHeader("Settings", "Pengaturan aplikasi")
+        SettingsPanel()
         FlatPanel {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Image(
@@ -1579,7 +1598,7 @@ private fun YouTubePlayerScreen(
     }
 
     val startDownload: (YouTubeDownloadChoice) -> Unit = { choice ->
-        if (download !is YouTubeDownloadUi.Running) {
+        if (download !is YouTubeDownloadUi.Running && !AppSettings.blocksDownload(context)) {
             download = YouTubeDownloadUi.Running(null)
             // Scope aplikasi: unduhan tetap jalan walau player ditutup.
             DownloadTracker.scope.launch {
@@ -2818,9 +2837,10 @@ private fun enqueueDownload(context: Context, url: String) {
             .setTitle(fileName)
             .setDescription("Diunduh oleh STREAMHUB")
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            .setAllowedOverMetered(true)
+            .setAllowedOverMetered(!AppSettings.wifiOnly)
             .setAllowedOverRoaming(false)
-            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "STREAMHUB/$fileName")
+            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "${AppSettings.folder}/$fileName")
+            .setAllowedOverMetered(!AppSettings.wifiOnly)
         val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
         manager.enqueue(request)
         Toast.makeText(context, "Unduhan dimulai", Toast.LENGTH_SHORT).show()

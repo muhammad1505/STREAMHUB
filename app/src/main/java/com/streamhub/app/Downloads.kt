@@ -79,7 +79,7 @@ internal data class DownloadItem(
     val running: Boolean get() = !done && !failed
     val status: String
         get() = when {
-            done -> "Selesai • Downloads/STREAMHUB"
+            done -> "Selesai • Download/${AppSettings.folder}"
             failed -> "Gagal"
             percent >= 99 -> "Menyimpan..."
             percent > 0 -> "Mengunduh $percent%"
@@ -95,11 +95,12 @@ internal object DownloadTracker {
     private var appContext: Context? = null
     private val lastPost = HashMap<Int, Long>()
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    val slots = Semaphore(3)
+    var slots = Semaphore(AppSettings.parallel)
 
     @UnstableApi
     fun enqueue(context: Context, videoId: String, title: String, choice: YouTubeDownloadChoice) {
         val app = context.applicationContext
+        if (AppSettings.blocksDownload(app)) return
         scope.launch {
             val message = try {
                 "Tersimpan: " + downloadYouTubeVideo(app, videoId, title, choice = choice)
@@ -123,7 +124,7 @@ internal object DownloadTracker {
                     Toast.makeText(app, "Playlist kosong.", Toast.LENGTH_LONG).show()
                 }
                 entries.forEach {
-                    enqueue(app, it.videoId, it.title, YouTubeDownloadChoice.VideoWithAudio())
+                    enqueue(app, it.videoId, it.title, AppSettings.defaultChoice())
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -321,8 +322,8 @@ private fun queryDownloads(context: Context): List<LocalFile> = runCatching {
     context.contentResolver.query(
         base,
         arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.SIZE),
-        "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? AND ${MediaStore.MediaColumns.IS_PENDING} = 0",
-        arrayOf("Download/STREAMHUB%"),
+        "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.IS_PENDING} = 0",
+        arrayOf("Download/${AppSettings.folder}/"),
         "${MediaStore.MediaColumns.DATE_ADDED} DESC",
     )?.use { cursor ->
         while (cursor.moveToNext()) {
@@ -337,11 +338,11 @@ private fun queryDownloads(context: Context): List<LocalFile> = runCatching {
 internal fun LibraryFiles(onPlay: (Uri) -> Unit) {
     val context = LocalContext.current
     val finished = DownloadTracker.items.count { it.done }
-    val files by produceState(emptyList<LocalFile>(), finished) {
+    val files by produceState(emptyList<LocalFile>(), finished, AppSettings.folder) {
         value = withContext(Dispatchers.IO) { queryDownloads(context) }
     }
     if (files.isEmpty()) {
-        Text("Belum ada file di Download/STREAMHUB.", style = MaterialTheme.typography.bodySmall)
+        Text("Belum ada file di Download/${AppSettings.folder}.", style = MaterialTheme.typography.bodySmall)
     }
     files.forEach { file ->
         Surface(

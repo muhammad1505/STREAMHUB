@@ -507,7 +507,7 @@ private suspend fun copyFileToMediaStore(
         put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
         put(
             MediaStore.MediaColumns.RELATIVE_PATH,
-            "${Environment.DIRECTORY_DOWNLOADS}/STREAMHUB",
+            AppSettings.downloadPath,
         )
         put(MediaStore.MediaColumns.IS_PENDING, 1)
     }
@@ -640,7 +640,7 @@ private suspend fun downloadWithNativeStream(
         put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
         put(
             MediaStore.MediaColumns.RELATIVE_PATH,
-            "${Environment.DIRECTORY_DOWNLOADS}/STREAMHUB",
+            AppSettings.downloadPath,
         )
         put(MediaStore.MediaColumns.IS_PENDING, 1)
     }
