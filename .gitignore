@@ -14,3 +14,4 @@ keystore.properties
 *.class
 *.apk
 SHA256SUMS
+Screenshot_*
