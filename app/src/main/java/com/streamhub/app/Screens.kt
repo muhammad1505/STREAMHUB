@@ -39,7 +39,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
 
 @Composable
-private fun Page(
+internal fun Page(
     padding: PaddingValues,
     title: String,
     subtitle: String,

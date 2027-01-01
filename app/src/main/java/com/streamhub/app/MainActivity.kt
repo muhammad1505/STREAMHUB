@@ -531,14 +531,7 @@ private fun HomeScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    Text(
-                        text = error,
-                        color = ColorMuted,
-                        fontSize = 14.sp,
-                        textAlign = TextAlign.Center,
-                        lineHeight = 20.sp,
-                    )
-                    Spacer(Modifier.height(14.dp))
+                    EmptyState(Icons.Default.Refresh, "Gagal memuat", error)
                     FlatButton(
                         text = "Coba lagi",
                         primary = true,
@@ -625,9 +618,9 @@ private fun SearchBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(44.dp)
-            .background(ColorSurface, RoundedCornerShape(8.dp))
-            .padding(start = 12.dp),
+            .height(50.dp)
+            .background(ColorSurface, RoundedCornerShape(16.dp))
+            .padding(start = 14.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
@@ -662,14 +655,6 @@ private fun SearchBar(
                 )
             }
         }
-        IconButton(onClick = onSearch, modifier = Modifier.size(44.dp)) {
-            Icon(
-                imageVector = Icons.Default.Search,
-                contentDescription = "Cari",
-                tint = ColorTextPrimary,
-                modifier = Modifier.size(22.dp),
-            )
-        }
     }
 }
 
@@ -678,15 +663,15 @@ private fun CategoryChip(label: String, selected: Boolean, onClick: () -> Unit) 
     Box(
         modifier = Modifier
             .background(
-                color = if (selected) ColorTextPrimary else ColorSurfaceVariant,
-                shape = RoundedCornerShape(6.dp),
+                color = if (selected) ColorAccent else ColorSurface,
+                shape = RoundedCornerShape(12.dp),
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 7.dp),
+            .padding(horizontal = 14.dp, vertical = 9.dp),
     ) {
         Text(
             text = label,
-            color = if (selected) ColorBackground else ColorTextPrimary,
+            color = if (selected) Color.White else ColorTextPrimary,
             fontSize = 13.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
         )
@@ -698,9 +683,9 @@ private fun SectionHeader(text: String) {
     Text(
         text = text,
         color = ColorTextPrimary,
-        fontSize = 16.sp,
-        fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+        fontSize = 18.sp,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
     )
 }
 
@@ -711,7 +696,7 @@ private fun PlaylistShelf(
 ) {
     LazyRow(
         modifier = Modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(horizontal = 12.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         items(playlists, key = { it.url }) { playlist ->
@@ -731,7 +716,7 @@ private fun PlaylistCard(playlist: YoutubePlaylist, onClick: () -> Unit) {
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
-                .clip(RoundedCornerShape(8.dp))
+                .clip(RoundedCornerShape(16.dp))
                 .background(ColorSurfaceVariant),
         ) {
             RemoteThumbnail(
@@ -818,13 +803,18 @@ private fun VideoCard(
     downloading: Boolean,
     onDownload: () -> Unit,
 ) {
-    Column(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
+    Column(
+        Modifier
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(ColorSurface)
+            .clickable(onClick = onClick),
+    ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp)
                 .aspectRatio(16f / 9f)
-                .clip(RoundedCornerShape(8.dp))
                 .background(ColorSurfaceVariant),
         ) {
             RemoteThumbnail(
@@ -870,7 +860,7 @@ private fun VideoCard(
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
+        Row(Modifier.fillMaxWidth().padding(12.dp)) {
             ChannelAvatar(channel = video.channel, avatarUrl = video.channelAvatarUrl)
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
@@ -898,69 +888,44 @@ private fun VideoCard(
                 }
             }
         }
-        HorizontalDivider(color = ColorDivider, modifier = Modifier.padding(horizontal = 12.dp))
     }
 }
 
 @Composable
 private fun ExploreScreen(padding: PaddingValues, onOpenCategory: (Int) -> Unit) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(padding)
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-    ) {
-        ScreenHeader("Jelajahi", "Pilih kategori untuk melihat rekomendasi di Beranda")
-        FeedCategories.chunked(2).forEach { row ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                row.forEach { category ->
-                    val index = FeedCategories.indexOf(category)
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(96.dp)
-                            .background(ColorSurface, RoundedCornerShape(8.dp))
-                            .clickable { onOpenCategory(index) }
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Icon(
-                            imageVector = category.icon,
-                            contentDescription = null,
-                            tint = ColorAccent,
-                            modifier = Modifier.size(24.dp),
-                        )
-                        Text(
-                            text = category.label,
-                            color = ColorTextPrimary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
+    Page(padding, "Jelajahi", "Pilih kategori untuk Beranda") {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            FeedCategories.withIndex().chunked(2).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    row.forEach { (index, category) ->
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(112.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(ColorSurface)
+                                .clickable { onOpenCategory(index) }
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            IconTile(category.icon)
+                            Text(
+                                text = category.label,
+                                color = ColorTextPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                     }
+                    if (row.size == 1) Spacer(Modifier.weight(1f))
                 }
-                if (row.size == 1) Spacer(Modifier.weight(1f))
             }
-            Spacer(Modifier.height(10.dp))
         }
-        Spacer(Modifier.height(6.dp))
         Text(
-            text = "Feed diambil dari hasil pencarian publik YouTube. Pemutaran video memakai extractor pihak ketiga tanpa iklan.",
+            text = "Feed diambil dari hasil pencarian publik YouTube.",
             color = ColorMuted,
             fontSize = 11.sp,
-            lineHeight = 16.sp,
         )
-    }
-}
-
-@Composable
-private fun ScreenHeader(title: String, subtitle: String? = null) {
-    Column(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
-        Text(title, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = ColorTextPrimary)
-        if (subtitle != null) {
-            Spacer(Modifier.height(4.dp))
-            Text(subtitle, color = ColorMuted, fontSize = 13.sp, lineHeight = 18.sp)
-        }
     }
 }
 
@@ -977,7 +942,7 @@ private fun FlatButton(
     Row(
         modifier = modifier
             .height(44.dp)
-            .background(background, RoundedCornerShape(8.dp))
+            .background(background, RoundedCornerShape(14.dp))
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 14.dp),
         horizontalArrangement = Arrangement.Center,
